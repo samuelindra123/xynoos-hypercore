@@ -227,6 +227,16 @@ XYNOOS HyperCore remains strictly independent from the separate XYNOOS Linux dis
   - PASS: Benchmark laboratory passes all interactive, throughput, and footprint acceptance targets.
   - BLOCKED: Issue #36 (Owner-controlled offline OpenPGP key generation) and Issue #42 (Physical hardware mutation acceptance).
   - PASS: Release Candidate Verdict: RC-1 Qualified.
+  - Engineering Report: `docs/reports/MILESTONE-Q-PRODUCTION-RELEASE-AND-DEPLOYMENT-QUALIFICATION-REPORT.md`.
+
+### Current State — Release Candidate 1 Stabilization & Deployment Governance
+- **Status**: Engineering Release Candidate 1 (RC-1) Qualified.
+- **Definitive Status Report**: `docs/reports/RC1-FINAL-READINESS-AND-DEPLOYMENT-STATUS.md`.
+- **Active Gating Blockers**:
+  - Issue #36: Owner-controlled offline OpenPGP APT signing key generation and repository publication.
+  - Issue #42: Physical hardware deployment acceptance on Intel Pentium Silver N5000 laptop.
+  - Issue #37: GitHub Wiki initialization.
+- **Governance Decision**: Milestone R (Stable v1.0.0 General Availability) remains gated until issues #36 and #42 are resolved and verified with independent evidence.
 
 ### Milestone R — Stable Universal Product Release (v1.0.0)
 - **Objective**: First production-ready general release.
