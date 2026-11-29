@@ -1,12 +1,12 @@
 xynoos-hypercore (0.1.0~preview.4-1) unstable; urgency=medium
 
-  * Preview.4 release: real memory pressure qualification, authentic conventional
-    zram baseline comparison, production adaptive runtime validation, and
-    APT lifecycle qualification.
-  * Reconcile upstream Cargo version to 0.1.0-preview.4 and Debian version
-    to 0.1.0~preview.4-1.
-  * Enhance daemon command with --auth-file, --cgroup-target, and continuous-adaptive
-    transactional mode.
+  * Preview.4 release: real memory pressure qualification, authentic
+    conventional zram baseline comparison, production adaptive runtime
+    validation, and APT lifecycle qualification.
+  * Reconcile upstream Cargo version to 0.1.0-preview.4 and Debian
+    version to 0.1.0~preview.4-1.
+  * Enhance daemon command with --auth-file, --cgroup-target, and
+    continuous-adaptive transactional mode.
   * Staged physical deployment runbook and rootless acceptance validation.
 
  -- Samuel Indra Bastian <comdonate9@gmail.com>  Sun, 29 Nov 2026 15:00:00 +0000
