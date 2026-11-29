@@ -4,9 +4,19 @@ Status: **BLOCKED** until [#36](https://github.com/samuelindra123/xynoos-hyperco
 
 ## Dedicated OpenPGP identity
 
-On a trusted owner workstation, use `gpg --full-generate-key` with the maintainer's approved real identity, a strong passphrase and an explicit expiry. Use a v4 RSA primary key (4096 bits, certification) and a separate signing subkey (RSA 4096, bounded expiry) via `gpg --edit-key FINGERPRINT` → `addkey`. Do not copy a sample identity. Record and independently verify the full **40-character uppercase primary fingerprint** with `gpg --with-colons --fingerprint`. The publisher rejects shortened/mismatched fingerprints and keys with multiple primaries.
+Before generating new keys, inspect existing secret keys with `gpg --list-secret-keys --keyid-format LONG` to confirm if an approved identity already exists.
+If generating a new dedicated identity on a trusted owner workstation:
+Use `gpg --full-generate-key` with the maintainer's approved real identity, a strong passphrase, and an explicit expiry (e.g. 1 year). Use a v4 RSA primary key (4096 bits, certification only) and a separate signing subkey (RSA 4096, bounded expiry) via `gpg --edit-key FINGERPRINT` → `addkey`. Do not copy a sample identity. Record and independently derive the full **40-character uppercase primary fingerprint** with `gpg --with-colons --fingerprint`. The publisher rejects shortened/mismatched fingerprints and keys with multiple primaries.
 
-Keep the primary private key offline under the owner's secured key-management process. Export only the protected signing subkey (primary private stub) for Actions. Use an owner-controlled temporary directory, `umask 077`, a file outside the checkout, and `gpg --armor --export-secret-subkeys FULL_FINGERPRINT > PRIVATE_EXPORT`. Never print/cat that file, attach it to an issue, upload it as an artifact or place it in the repository. Delete the temporary export after secure secret configuration. Protect offline backups and retain revocation material. Review rotation before changing the public trust anchor; existing clients do not automatically trust a new key.
+Keep the primary private key offline under the owner's secured key-management process. Export only the protected signing subkey (primary private stub) for Actions.
+To avoid leaking private key material onto persistent flash/eMMC storage (where wear-leveling algorithms prevent standard `shred` or file overwrite tools from guaranteeing physical erasure of NAND blocks), conduct the export on an isolated in-memory filesystem (`tmpfs` with `mode 0700`, e.g., `/dev/shm/keytmp` or a dedicated `tmpfs` mount):
+```bash
+mkdir -p -m 0700 /dev/shm/keytmp
+gpg --armor --export-secret-subkeys FULL_FINGERPRINT > /dev/shm/keytmp/signing-subkey.asc
+```
+Never print/cat that file, attach it to an issue, upload it as an artifact, or place it in the repository. Configure the GitHub secret directly using `gh secret set XYNOOS_APT_PRIVATE_KEY --env apt-preview < /dev/shm/keytmp/signing-subkey.asc`. Securely unmount and overwrite the `tmpfs` buffer immediately after configuration. Protect offline backups and retain revocation certificates offline.
+
+Review key rotation and expiration procedures before changing the public trust anchor: existing clients do not automatically trust a rotated key unless a key renewal transition package or dual-signed transition window is established.
 
 The protected workflows now run `repository/check_signing_key.py` after import. It rejects an available primary private key, a wrong/multiple primary, anything other than one available signing subkey, and absent/expired primary or subkey expiry. The test suite covers delegated-subkey acceptance and primary-key/fingerprint refusal using explicitly disposable test-only identities. Never substitute a fixture identity for the approved production key.
 

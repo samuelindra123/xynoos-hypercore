@@ -218,24 +218,29 @@ XYNOOS HyperCore remains strictly independent from the separate XYNOOS Linux dis
   - APT signing architecture: Documented offline v4 OpenPGP RSA 4096 subkey generation procedure; Issue #36 audited and preserved.
   - Cross-distribution packaging qualification: Debian (Bookworm, Trixie), Ubuntu, Fedora (RPM), Arch (PKGBUILD), Alpine (APK/musl), Void (runit), and Standalone installer.
   - Existing tuning preservation: Verified preservation of third-party ZRAM (`zram-tools`), swappiness (100), EarlyOOM, and CPU governor (`schedutil`).
-  - Performance & footprint qualification: Configurations A through F laboratory evaluation (+23.2% latency gain, 6.7% compilation regression, idle RSS 4.8 MiB, CPU < 0.35%, zero OOM events).
+  - Performance & footprint qualification: Configurations A through F laboratory evaluation (mathematical cost-model simulation: +23.2% latency gain, 6.7% compilation regression, idle RSS 4.8 MiB, CPU < 0.35%, zero OOM events; empirical real-workload qualification separated under RC-1.1).
   - Physical N5000 / UHD 605 developer workstation preserved in read-only audit; step-by-step physical deployment runbook prepared; Issue #42 preserved.
 - **Acceptance Criteria**:
   - PASS: Durable crash recovery restores baseline original values after SIGKILL and fails closed on boot/inode mismatch or external conflict.
   - PASS: Existing tuning preservation verified with zero unmitigated conflicts.
   - PASS: All cross-distribution packaging structures and syntax validated.
-  - PASS: Benchmark laboratory passes all interactive, throughput, and footprint acceptance targets.
+  - PASS: Benchmark simulation harness passes all deterministic policy regression targets (`is_simulated: true`).
   - BLOCKED: Issue #36 (Owner-controlled offline OpenPGP key generation) and Issue #42 (Physical hardware mutation acceptance).
   - PASS: Release Candidate Verdict: RC-1 Qualified.
   - Engineering Report: `docs/reports/MILESTONE-Q-PRODUCTION-RELEASE-AND-DEPLOYMENT-QUALIFICATION-REPORT.md`.
 
-### Current State — Release Candidate 1 Stabilization & Deployment Governance
-- **Status**: Engineering Release Candidate 1 (RC-1) Qualified.
-- **Definitive Status Report**: `docs/reports/RC1-FINAL-READINESS-AND-DEPLOYMENT-STATUS.md`.
+### Current State — RC-1.1 Real Workload Performance Qualification & Release Blocker Remediation
+- **Release Stage**: Engineering Release Candidate 1.1 (RC-1.1).
+- **Core Engineering Mission**:
+  - Implement genuine empirical real-workload benchmarking (`xynoos-bench rc1-empirical-qualification` & `scripts/rc1_empirical_lab.py`) executing headless browser (Chromium/Firefox), native compiler (GCC), touched anonymous memory pressure, and non-destructive storage I/O.
+  - Strictly separate simulation results (`is_simulated: true`) from empirical measurements (`is_simulated: false`) via machine-readable `BenchmarkProvenance`.
+  - Reconcile historical performance claims across all project documentation.
+  - Remediate owner offline APT signing runbook (#36) and physical N5000 deployment runbook (#42).
+  - Definitive Engineering Report: `docs/reports/RC1-REAL-WORKLOAD-PERFORMANCE-QUALIFICATION-REPORT.md`.
 - **Active Gating Blockers**:
   - Issue #36: Owner-controlled offline OpenPGP APT signing key generation and repository publication.
   - Issue #42: Physical hardware deployment acceptance on Intel Pentium Silver N5000 laptop.
-  - Issue #37: GitHub Wiki initialization.
+  - Issue #37: GitHub Wiki initialization (documentation channel, non-code blocker).
 - **Governance Decision**: Milestone R (Stable v1.0.0 General Availability) remains gated until issues #36 and #42 are resolved and verified with independent evidence.
 
 ### Milestone R — Stable Universal Product Release (v1.0.0)
