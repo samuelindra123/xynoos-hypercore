@@ -17,14 +17,18 @@ estimate in KiB and differs from filesystem allocation. No performance benefit
 is claimed. Cloud measurements cannot substitute for laptop results.
 
 Perform lifecycle/fault tests only in disposable VMs, never on the primary laptop.
-After review, an operator may perform this nondestructive physical acceptance:
+After review, an operator may perform this nondestructive physical acceptance using an **exact verified CI-built release candidate artifact** (never an assumed local or unverified debug binary):
 
+0. Verify release candidate artifact identity: Download the CI-attested release candidate artifact (`.deb` or standalone tarball), verify its SHA-256 digest against `SHA256SUMS`, and verify GitHub Actions OIDC attestation (`gh attestation verify`) before executing any physical step.
 1. Record UTC time, `uname -a`, `cat /etc/os-release`, `dpkg --print-architecture`,
    `lscpu`, `free -b`, `lspci -nnk` if installed, firmware, init and graphics driver.
    Retain artifact hashes, source commit, package metadata and exact build run.
 2. Before installation, record `cat /proc/swaps`, readable cpufreq policy governors,
-   swap/ZRAM sizes, GPU settings and `type -a xynoos`. Record existing configuration
-   and evidence digests without modifying them. Note read failures explicitly.
+   swap/ZRAM sizes, GPU settings, THP state (`cat /sys/kernel/mm/transparent_hugepage/enabled`),
+   and `type -a xynoos`. Record existing configuration and evidence digests without modifying them.
+   Note: Transparent Huge Pages (THP) adjustments (e.g., `always` vs `madvise`) must be treated
+   as workload-dependent contextual tuning; do not automatically classify `madvise` as universally superior
+   without empirical application workload measurements on the target system.
 3. Inspect package contents and verify checksums. With operator authorization,
    install using MX-LINUX.md. Record APT output, `dpkg --verify`, file modes,
    `dpkg-query -W -f='${Installed-Size}\n' xynoos-hypercore` and

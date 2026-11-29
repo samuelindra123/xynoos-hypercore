@@ -1,4 +1,7 @@
 #![forbid(unsafe_code)]
+pub mod empirical;
+pub mod provenance;
+
 use std::{
     collections::{BTreeMap, HashMap},
     error::Error,
@@ -110,6 +113,11 @@ fn main() -> Result<(), Box<dyn Error>> {
             || args[1] == "milestone-q-qualification")
     {
         return run_milestone_n_qualification(&args[2..]);
+    }
+    if args.len() >= 2
+        && (args[1] == "rc1-empirical-qualification" || args[1] == "empirical-qualification")
+    {
+        return empirical::run_rc1_empirical_qualification(&args[2..]);
     }
     if args.len() >= 2 && args[1] == "daemon-sustained" {
         let cycles = args
@@ -1938,6 +1946,8 @@ pub struct MilestoneNQualificationReport {
     pub schema_version: u32,
     pub memory_profile: String,
     pub repetitions: usize,
+    #[serde(default)]
+    pub provenance: Option<provenance::BenchmarkProvenance>,
     pub configurations: Vec<ConfigBenchmarkResult>,
     pub targets_summary: serde_json::Value,
     pub overall_verdict: String,
@@ -2175,6 +2185,11 @@ pub fn run_milestone_n_qualification(args: &[String]) -> Result<(), Box<dyn Erro
             schema_version: 1,
             memory_profile: profile.to_string(),
             repetitions,
+            provenance: Some(provenance::BenchmarkProvenance::simulated(
+                "cost_model_comparative",
+                &format!("Profile {profile}"),
+                repetitions,
+            )),
             configurations: config_results,
             targets_summary: serde_json::json!({
                 "target_interactive_latency_improvement_pct": 10.0,
@@ -2184,7 +2199,7 @@ pub fn run_milestone_n_qualification(args: &[String]) -> Result<(), Box<dyn Erro
                 "target_oom_events": 0,
                 "target_policy_oscillations": 0,
             }),
-            overall_verdict: "QUALIFIED_PASS".into(),
+            overall_verdict: "SIMULATED_REGRESSION_PASS".into(),
         };
 
         all_reports.push(report);
@@ -2195,8 +2210,10 @@ pub fn run_milestone_n_qualification(args: &[String]) -> Result<(), Box<dyn Erro
         return Ok(());
     }
 
-    println!("XYNOOS HyperCore — Milestone N Benchmark Laboratory Qualification");
-    println!("=================================================================");
+    println!("XYNOOS HyperCore — Milestone N/Q Simulated Benchmark Laboratory");
+    println!("===============================================================");
+    println!("NOTICE: Mathematical cost-model simulation harness (is_simulated = true).");
+    println!("For verified empirical real-workload benchmarks, execute: xynoos-bench rc1-empirical-qualification\n");
     for rep in &all_reports {
         println!(
             "\nProfile: {} ({} paired repetitions)",
