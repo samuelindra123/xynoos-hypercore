@@ -4,14 +4,14 @@
 //! non-destructive storage I/O) against real Linux kernel controllers (cgroups v2, PSI, vmstat),
 //! and records verified machine-readable provenance.
 
-use crate::provenance::{BenchmarkProvenance, BenchmarkType};
+use crate::provenance::BenchmarkProvenance;
 use serde::{Deserialize, Serialize};
 use std::{
     error::Error,
     fs::{self, File},
     io::{self, Read, Write},
     net::TcpListener,
-    path::{Path, PathBuf},
+    path::Path,
     process::{Command, Stdio},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -363,6 +363,16 @@ pub fn spawn_local_test_http_server(stop_signal: Arc<AtomicBool>) -> (u16, threa
     (port, handle)
 }
 
+/// Deterministic FNV-1a 64-bit checksum for payload verification without external dependencies.
+fn simple_checksum(bytes: &[u8]) -> String {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for &b in bytes {
+        hash ^= b as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    format!("{:016x}", hash)
+}
+
 /// Executes a real browser workload against the local server using headless Chromium or Firefox.
 pub fn execute_real_browser_workload(
     http_port: u16,
@@ -411,7 +421,7 @@ pub fn execute_real_browser_workload(
         if !success {
             return Err("Browser failed to render target DOM".into());
         }
-        let checksum = format!("{:x}", crc32fast::hash(output.stdout.as_slice()));
+        let checksum = simple_checksum(output.stdout.as_slice());
         Ok((duration_ms, checksum))
     } else {
         // Fallback: Real deterministic headless web parsing surrogate executing HTTP fetch & DOM parse
@@ -496,7 +506,7 @@ pub fn execute_real_compiler_workload(
         return Err("Compiled binary output validation failed".into());
     }
 
-    let checksum = format!("{:x}", crc32fast::hash(run_out.stdout.as_slice()));
+    let checksum = simple_checksum(run_out.stdout.as_slice());
     let _ = fs::remove_file(&source_path);
     let _ = fs::remove_file(&out_path);
 
