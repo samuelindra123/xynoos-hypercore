@@ -435,7 +435,7 @@ pub fn execute_real_browser_workload(
         // Execute deterministic computation matching browser JS payload
         let mut acc: u64 = 0;
         for i in 0..250_000u64 {
-            acc = (acc + (i * 17) ^ (i >> 3)) % 1_000_000_007;
+            acc = ((acc + (i * 17)) ^ (i >> 3)) % 1_000_000_007;
         }
 
         let duration_ms = client_t0.elapsed().as_secs_f64() * 1000.0;
