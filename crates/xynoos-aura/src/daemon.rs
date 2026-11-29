@@ -185,6 +185,8 @@ pub struct DaemonConfig {
     #[serde(default = "default_adaptive_polling")]
     pub adaptive_polling: bool,
     #[serde(default)]
+    pub cgroup_target: Option<PathBuf>,
+    #[serde(default)]
     pub safety_guard: crate::safety_guard::SafetyGuardConfig,
 }
 
@@ -252,6 +254,9 @@ impl DaemonConfig {
         if let Some(ref a) = self.auth_file {
             validate_safe_path("auth_file", a)?;
         }
+        if let Some(ref cg) = self.cgroup_target {
+            validate_cgroup_path("cgroup_target", cg)?;
+        }
 
         Ok(())
     }
@@ -298,6 +303,32 @@ fn validate_safe_path(field: &'static str, path: &Path) -> Result<(), ConfigVali
     Ok(())
 }
 
+fn validate_cgroup_path(field: &'static str, path: &Path) -> Result<(), ConfigValidationError> {
+    if !path.is_absolute() {
+        return Err(ConfigValidationError::InsecurePath {
+            field,
+            path: path.to_path_buf(),
+            reason: "cgroup path must be absolute",
+        });
+    }
+    let s = path.to_string_lossy();
+    if !s.starts_with("/sys/fs/cgroup") {
+        return Err(ConfigValidationError::InsecurePath {
+            field,
+            path: path.to_path_buf(),
+            reason: "cgroup target must be within /sys/fs/cgroup",
+        });
+    }
+    if s == "/sys/fs/cgroup" || s == "/sys/fs/cgroup/" {
+        return Err(ConfigValidationError::InsecurePath {
+            field,
+            path: path.to_path_buf(),
+            reason: "cgroup mount root is strictly prohibited",
+        });
+    }
+    Ok(())
+}
+
 impl Default for DaemonConfig {
     fn default() -> Self {
         Self {
@@ -309,6 +340,7 @@ impl Default for DaemonConfig {
             journal_file: Some(PathBuf::from("/run/xynoos/hypercore_journal.json")),
             active_interventions_file: default_active_interventions_file(),
             auth_file: default_auth_file(),
+            cgroup_target: None,
             max_rss_bytes: 64 * 1024 * 1024, // 64 MiB hard limit
             default_protection_bytes: 16 * 1024 * 1024,
             default_throttle_bytes: 64 * 1024 * 1024,
@@ -1050,6 +1082,24 @@ impl AuraDaemon {
                                                         Action::MemoryMax { .. } => -1,
                                                     };
                                                     self.safety_guard.record_success(dir);
+                                                    let now_ms = std::time::SystemTime::now()
+                                                        .duration_since(std::time::UNIX_EPOCH)
+                                                        .map(|d| d.as_millis() as u64)
+                                                        .unwrap_or(0);
+                                                    let sample = self
+                                                        .telemetry_scheduler
+                                                        .collect_sample(None);
+                                                    self.record_and_persist_intervention(
+                                                        "workload_cgroup",
+                                                        action.control_filename(),
+                                                        id.inode,
+                                                        id.control_inode,
+                                                        orig,
+                                                        action.bytes(),
+                                                        120_000,
+                                                        &sample,
+                                                        now_ms,
+                                                    );
                                                     if wrote_journal {
                                                         if let Some(journal_path) =
                                                             &self.config.journal_file
@@ -1226,6 +1276,20 @@ impl AuraDaemon {
         // Reconcile any orphaned active interventions from prior ungraceful crash (SIGKILL/power loss)
         let _ = self.reconcile_startup_crash_recovery(None);
 
+        let mut workload_backend: Option<xynoos_linux_control::transaction::WorkloadCgroup> = None;
+        if let Some(ref cg_path) = self.config.cgroup_target {
+            if self.config.mode == DaemonMode::Transactional {
+                match xynoos_linux_control::transaction::WorkloadCgroup::open(cg_path, true) {
+                    Ok(bg) => workload_backend = Some(bg),
+                    Err(err) => {
+                        self.record_failure(format!(
+                            "Failed to open workload cgroup backend: {err}"
+                        ));
+                    }
+                }
+            }
+        }
+
         let mut executed = 0u64;
         let mut prev_snap: Option<MultiResourceSnapshot> = None;
 
@@ -1285,6 +1349,7 @@ impl AuraDaemon {
                 }
             }
 
+            let sys_snap = xynoos_pressureiq::system::collect_system();
             let snap_now = collect_multi_resource(None);
             let now_inst = Instant::now();
             if let Some(ref prev) = prev_snap {
@@ -1294,10 +1359,10 @@ impl AuraDaemon {
                     now_inst,
                     Duration::from_millis(self.config.interval_ms.saturating_mul(2).max(5000)),
                 );
-                if let Err(err) = self.step_multi_resource::<transaction::DisposableCgroup>(
+                if let Err(err) = self.step_multi_resource(
                     &multi_diag,
-                    None,
-                    None,
+                    Some(&sys_snap),
+                    workload_backend.as_mut(),
                 ) {
                     self.record_failure(err);
                 }
@@ -1349,10 +1414,10 @@ impl AuraDaemon {
                     telemetry_age_ms: 0,
                     limitations: vec!["initial daemon observation cycle awaiting delta".into()],
                 };
-                if let Err(err) = self.step_multi_resource::<transaction::DisposableCgroup>(
+                if let Err(err) = self.step_multi_resource(
                     &multi_initial,
-                    None,
-                    None,
+                    Some(&sys_snap),
+                    workload_backend.as_mut(),
                 ) {
                     self.record_failure(err);
                 }

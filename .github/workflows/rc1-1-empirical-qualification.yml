@@ -44,7 +44,29 @@ jobs:
       - name: Install System Workload Tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends gcc chromium jq
+          sudo apt-get install -y --no-install-recommends gcc chromium jq util-linux linux-modules-extra-$(uname -r) || true
+
+      - name: Configure Genuine Host ZRAM Device
+        run: |
+          echo "=== Configuring Genuine ZRAM Device for Conventional Baseline ==="
+          sudo modprobe zram num_devices=1 || true
+          sudo zramctl /dev/zram0 -s 2G -a lz4 || true
+          sudo mkswap /dev/zram0 || true
+          sudo swapon -p 100 /dev/zram0 || true
+          sudo sysctl -w vm.swappiness=100 vm.page-cluster=0 || true
+          swapon --show
+          zramctl /dev/zram0 || true
+
+      - name: Configure Delegated Cgroup Laboratory
+        run: |
+          echo "=== Setting up Delegated Cgroup /sys/fs/cgroup/xynoos-lab ==="
+          sudo mkdir -p /sys/fs/cgroup/xynoos-lab
+          echo "+memory +io +cpu" | sudo tee /sys/fs/cgroup/cgroup.subtree_control || true
+          sudo chown -R $USER:$USER /sys/fs/cgroup/xynoos-lab
+          sudo chmod 755 /sys/fs/cgroup/xynoos-lab
+          echo "1536M" > /sys/fs/cgroup/xynoos-lab/memory.max || true
+          echo "1200M" > /sys/fs/cgroup/xynoos-lab/memory.high || true
+          cat /sys/fs/cgroup/xynoos-lab/memory.max || true
 
       - name: Build Release Binaries
         run: cargo build -p xynoos-cli -p xynoos-bench --release --locked
@@ -66,6 +88,10 @@ jobs:
           assert prov['benchmark_type'] == "empirical_workload", "Must be empirical_workload"
           assert prov['actual_workload_executable'] is not None, "Executable must be recorded"
           print(f"Validated empirical provenance: {prov['benchmark_type']}, simulated={prov['is_simulated']}")
+
+          env_profile = data.get('host_environment', {})
+          print(f"Host environment: kernel={env_profile.get('kernel_version')}, zram_present={env_profile.get('zram_present')}")
+          assert env_profile.get('zram_present') is True, f"ZRAM baseline must be active in runner: {env_profile}"
 
           for cfg in data['configurations']:
               assert cfg['browser_navigation_latency_ms']['n'] >= 5, "Must have at least 5 trials"
@@ -137,4 +163,23 @@ jobs:
           grep -q "resources" "$DOC"
           grep -q "gh attestation verify" "$DOC"
           grep -q "SHA256SUMS" "$DOC"
-          echo "Physical runbook invariants verified!"
+          for S in A B C D E F G H I J K L M N; do
+            grep -q "### Stage $S:" "$DOC" || (echo "Missing Stage $S in $DOC" && exit 1)
+          done
+          echo "Physical runbook 14-stage invariants verified!"
+
+  package-lifecycle-upgrade-downgrade:
+    name: Preview.3 to Preview.4 APT Upgrade & Downgrade Lifecycle
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build Preview.4 Release Binary
+        run: cargo build -p xynoos-cli --release --locked
+      - name: Run Upgrade/Downgrade Lifecycle in Disposable Debian Trixie Container
+        run: |
+          docker run --rm --platform linux/amd64 \
+            -v "$PWD:/work:ro" \
+            debian:trixie-slim \
+            bash /work/scripts/test_preview_upgrade_downgrade.sh
