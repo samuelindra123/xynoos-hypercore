@@ -10,7 +10,7 @@
 - **Komit Integrasi Dasar**: `b30f6539024aed9beba561d9d5779f5843e8ab41` (PR #140: *RC-1.1 Evidence Gate, Real Workload Empirical Qualification & Milestone Q Simulation Separation*)
 - **Cabang Pengembangan**: `feat/hypercore-preview4-constrained-memory-qualification`
 - **Isu Pelacak Utama**: Issue #141 (*Preview.4 Constrained-Memory Benchmark Qualification, Adaptive Runtime Validation & Package Lifecycle*)
-- **Isu Pelacak Terkait**: 
+- **Isu Pelacak Terkait**:
   - Issue #36 (*Production APT Signing Secret Setup*) — Tetap DIBUKA (Menunggu injeksi kunci OpenPGP offline pemilik).
   - Issue #41 (*Published Debian package upgrade and downgrade verification*) — Divalidasi 15-tahap di container; tetap DIBUKA hingga publikasi repositori online.
   - Issue #42 (*Production-grade physical N5000 acceptance runbook*) — Runbook 14-tahap disempurnakan; tetap DIBUKA hingga eksekusi fisik pemilik.
@@ -373,7 +373,7 @@ Selama seluruh siklus eksekusi Preview.4:
 **Ya, terverifikasi sukses.** Skrip pengujian mengeksekusi `apt-get install --allow-downgrades xynoos-hypercore=0.1.0~preview.3-1` diikuti oleh re-upgrade ke `0.1.0~preview.4-1`. Database dpkg tetap bersih, biner ter-switch secara tepat, dan fungsionalitas CLI beroperasi tanpa galat.
 
 #### 9. Mengapa Issue #36 (APT signing) belum dapat ditutup secara otomatis, dan tindakan spesifik apa yang harus dilakukan pemilik repositori?
-**Karena kunci privat OpenPGP produksi harus di-generate dan dikelola secara offline oleh pemilik repositori demi alasan keamanan kriptografis.** CI tidak boleh dan tidak dapat mempublikasikan paket ke repositori APT produksi tanpa kunci privat yang sah. 
+**Karena kunci privat OpenPGP produksi harus di-generate dan dikelola secara offline oleh pemilik repositori demi alasan keamanan kriptografis.** CI tidak boleh dan tidak dapat mempublikasikan paket ke repositori APT produksi tanpa kunci privat yang sah.
 *Tindakan Pemilik*: Pemilik harus mengikuti panduan `docs/distribution/OWNER-SETUP.md` untuk meng-generate subkey penandatanganan OpenPGP, mengekspornya, lalu memasukkannya ke GitHub Repository Secrets sebagai `XYNOOS_APT_PRIVATE_KEY` dan `XYNOOS_APT_FINGERPRINT`, kemudian memicu alur kerja `apt-publish.yml`.
 
 #### 10. Mengapa Issue #41 dan #42 tetap harus dibiarkan terbuka, dan apa kriteria objektif penutupannya?
@@ -390,7 +390,7 @@ Kode sumber, biner, metadata paket, dan mekanisme perlindungan kernel telah meme
 ---
 
 ### AB. Kesimpulan Akhir & Rekomendasi Rilis Preview.4 (Final Conclusion & Preview.4 Release Recommendation)
-Siklus rekayasa Preview.4 telah berhasil menuntaskan seluruh defisiensi metodologis benchmark historis, mengintegrasikan baseline konvensional ZRAM yang autentik, menghubungkan daemon adaptif transaksional ke cgroup v2 nyata, mengkualifikasi siklus hidup peningkatan/penurunan paket APT 15-tahap di container Debian Trixie, dan meremedi panduan peluncuran fisik N5000. 
+Siklus rekayasa Preview.4 telah berhasil menuntaskan seluruh defisiensi metodologis benchmark historis, mengintegrasikan baseline konvensional ZRAM yang autentik, menghubungkan daemon adaptif transaksional ke cgroup v2 nyata, mengkualifikasi siklus hidup peningkatan/penurunan paket APT 15-tahap di container Debian Trixie, dan meremedi panduan peluncuran fisik N5000.
 
 Seluruh pemeriksaan status wajib GitHub Actions telah tuntas dengan hasil bersih. PR #142 direkomendasikan untuk segera di-**Squash and Merge** ke dalam cabang `main`.
 
