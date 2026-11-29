@@ -581,6 +581,10 @@ fn daemon_command(args: &[String]) -> Result<(), Box<dyn Error>> {
     let mut status = false;
     let mut pid_file: Option<PathBuf> = None;
     let mut no_pid_file = false;
+    let mut auth_file: Option<PathBuf> = None;
+    let mut cgroup_target: Option<PathBuf> = None;
+    let mut journal_file: Option<PathBuf> = None;
+    let mut active_interventions_file: Option<PathBuf> = None;
 
     let mut i = 0;
     while i < args.len() {
@@ -591,8 +595,15 @@ fn daemon_command(args: &[String]) -> Result<(), Box<dyn Error>> {
                 match args.get(i).map(String::as_str) {
                     Some("observe-only") => mode = xynoos_aura::DaemonMode::ObserveOnly,
                     Some("advisory") => mode = xynoos_aura::DaemonMode::Advisory,
-                    Some("transactional") => mode = xynoos_aura::DaemonMode::Transactional,
-                    _ => return Err("Invalid mode. Allowed: observe-only, advisory, transactional".into()),
+                    Some("transactional") | Some("continuous-adaptive") => {
+                        mode = xynoos_aura::DaemonMode::Transactional
+                    }
+                    _ => {
+                        return Err(
+                            "Invalid mode. Allowed: observe-only, advisory, transactional, continuous-adaptive"
+                                .into(),
+                        )
+                    }
                 }
             }
             "--interval-ms" => {
@@ -608,10 +619,28 @@ fn daemon_command(args: &[String]) -> Result<(), Box<dyn Error>> {
                 pid_file = Some(PathBuf::from(args.get(i).ok_or("missing pid-file")?));
             }
             "--no-pid-file" => no_pid_file = true,
+            "--auth-file" => {
+                i += 1;
+                auth_file = Some(PathBuf::from(args.get(i).ok_or("missing auth-file")?));
+            }
+            "--cgroup-target" | "--cgroup-dir" => {
+                i += 1;
+                cgroup_target = Some(PathBuf::from(args.get(i).ok_or("missing cgroup-target")?));
+            }
+            "--journal-file" => {
+                i += 1;
+                journal_file = Some(PathBuf::from(args.get(i).ok_or("missing journal-file")?));
+            }
+            "--active-interventions-file" => {
+                i += 1;
+                active_interventions_file = Some(PathBuf::from(
+                    args.get(i).ok_or("missing active-interventions-file")?,
+                ));
+            }
             "--status" => status = true,
             "--human" => human = true,
             "--json" => human = false,
-            _ => return Err("usage: daemon [--mode observe-only|advisory|transactional] [--interval-ms N] [--max-cycles N] [--pid-file PATH | --no-pid-file] [--status] [--human] [--json]".into()),
+            _ => return Err("usage: daemon [--mode observe-only|advisory|transactional|continuous-adaptive] [--interval-ms N] [--max-cycles N] [--pid-file PATH | --no-pid-file] [--auth-file PATH] [--cgroup-target PATH] [--journal-file PATH] [--active-interventions-file PATH] [--status] [--human] [--json]".into()),
         }
         i += 1;
     }
@@ -629,17 +658,30 @@ fn daemon_command(args: &[String]) -> Result<(), Box<dyn Error>> {
         })
     };
 
-    let resolved_active_interventions = if max_cycles.is_some() {
-        None
-    } else {
-        Some(PathBuf::from("/var/lib/xynoos/active_interventions.json"))
-    };
+    let resolved_active_interventions = active_interventions_file.or_else(|| {
+        if max_cycles.is_some() {
+            None
+        } else {
+            Some(PathBuf::from("/var/lib/xynoos/active_interventions.json"))
+        }
+    });
+
+    let resolved_journal_file = journal_file.or_else(|| {
+        if max_cycles.is_some() {
+            None
+        } else {
+            Some(PathBuf::from("/run/xynoos/hypercore_journal.json"))
+        }
+    });
 
     let config = xynoos_aura::DaemonConfig {
         mode,
         interval_ms,
         pid_file: resolved_pid_file.clone(),
+        journal_file: resolved_journal_file,
         active_interventions_file: resolved_active_interventions,
+        auth_file: auth_file.or_else(|| Some(PathBuf::from("/var/lib/xynoos/authorization.json"))),
+        cgroup_target,
         ..Default::default()
     };
 
@@ -660,10 +702,13 @@ fn daemon_command(args: &[String]) -> Result<(), Box<dyn Error>> {
             serde_json::to_string_pretty(&serde_json::json!({
                 "status": "configured",
                 "mode": config.mode,
-                "supported_modes": ["observe-only", "advisory", "transactional"],
+                "supported_modes": ["observe-only", "advisory", "transactional", "continuous-adaptive"],
                 "interval_ms": config.interval_ms,
                 "pid_file": config.pid_file,
                 "journal_file": config.journal_file,
+                "active_interventions_file": config.active_interventions_file,
+                "auth_file": config.auth_file,
+                "cgroup_target": config.cgroup_target,
                 "adaptive_polling": config.adaptive_polling,
                 "init_system": init_system,
                 "cgroup_v2_available": cgroup_v2_available,

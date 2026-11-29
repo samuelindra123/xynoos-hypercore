@@ -16,5 +16,5 @@ export const sections = [
   { slug: "about", name: "About" },
 ] as const;
 
-export const standalone = "v0.1.0-preview.3";
-export const debian = { version: "0.1.0~preview.3-1", tag: "debian/0.1.0-preview.3-1" };
+export const standalone = "v0.1.0-preview.4";
+export const debian = { version: "0.1.0~preview.4-1", tag: "debian/0.1.0-preview.4-1" };

@@ -167,9 +167,9 @@ def run_workload_trial(cfg_id, trial_idx, http_port, work_dir, cgroup_parent=Non
         c_src = trial_dir / "corpus.c"
         c_bin = trial_dir / "corpus.bin"
         lines = ["#include <stdio.h>\n#include <stdint.h>\n"]
-        for fn in range(300):
-            lines.append(f"__attribute__((noinline)) static uint64_t f_{fn}(uint64_t x) {{ return ((x * {fn + 7}) ^ {fn}) + (x >> 1); }}\n")
-        lines.append("int main(void) { uint64_t s=0; for(uint64_t i=0; i<3000; i++) s += f_0(i) + f_299(i); printf(\"RES=%lu\\n\", s); return 0; }\n")
+        for fn in range(2000):
+            lines.append(f"__attribute__((noinline)) static uint64_t f_{fn}(uint64_t x) {{ return ((x * {fn + 13}) ^ {fn}) + (x >> 2) + {(fn * 31) % 1009}; }}\n")
+        lines.append("int main(void) { uint64_t s=0; for(uint64_t i=0; i<10000; i++) s += f_0(i) + f_999(i) + f_1999(i); printf(\"RES=%lu\\n\", s); return 0; }\n")
         c_src.write_text("".join(lines))
 
         t_c0 = time.monotonic()
@@ -181,10 +181,10 @@ def run_workload_trial(cfg_id, trial_idx, http_port, work_dir, cgroup_parent=Non
         c_src.unlink(missing_ok=True)
         c_bin.unlink(missing_ok=True)
 
-    # 3. Real Memory Pressure Workload (touch 64 MiB anonymous memory)
+    # 3. Real Memory Pressure Workload (touch 512 MiB anonymous memory)
     mem_code = (
         "import time\n"
-        "chunks = [bytearray(1024*1024) for _ in range(64)]\n"
+        "chunks = [bytearray(1024*1024) for _ in range(512)]\n"
         "for c in chunks:\n"
         "    for k in range(0, len(c), 4096):\n"
         "        c[k] = (k & 0xFF)\n"
@@ -193,7 +193,7 @@ def run_workload_trial(cfg_id, trial_idx, http_port, work_dir, cgroup_parent=Non
         "        c[0] = (c[0] + 1) & 0xFF\n"
     )
     t_m0 = time.monotonic()
-    p_mem = subprocess.run([sys.executable, "-c", mem_code], timeout=30)
+    p_mem = subprocess.run([sys.executable, "-c", mem_code], timeout=45)
     mem_pressure_ms = (time.monotonic() - t_m0) * 1000.0
 
     # 4. Real Storage I/O Workload (32 MiB sequential block sync)
@@ -212,8 +212,9 @@ def run_workload_trial(cfg_id, trial_idx, http_port, work_dir, cgroup_parent=Non
     io_throughput_mb_s = 64.0 / io_wall_s
     test_io.unlink(missing_ok=True)
 
-    # Read deltas
-    psi_mem_1 = parse_psi("/proc/pressure/memory")
+    # Read deltas (check cgroup memory.pressure first if available)
+    psi_mem_path = "/sys/fs/cgroup/xynoos-lab/memory.pressure" if Path("/sys/fs/cgroup/xynoos-lab/memory.pressure").exists() else "/proc/pressure/memory"
+    psi_mem_1 = parse_psi(psi_mem_path)
     psi_io_1 = parse_psi("/proc/pressure/io")
     vmstat_1 = parse_vmstat()
 
@@ -267,11 +268,44 @@ def main():
         maj_flts = []
 
         daemon_proc = None
+        auth_file = args.out_dir / f"auth_{cfg_id}.json"
+        ledger_file = args.out_dir / f"ledger_{cfg_id}.json"
+
         if cfg_id in ("C", "D", "F") and args.xynoos_bin.exists():
-            mode = "observe-only" if cfg_id == "C" else ("advisory" if cfg_id == "D" else "observe-only")
+            mode = "observe-only" if cfg_id == "C" else ("advisory" if cfg_id == "D" else "transactional")
             pid_file = args.out_dir / f"daemon_{cfg_id}.pid"
+            if cfg_id == "F":
+                auth_file.write_text(json.dumps({
+                    "schema_version": 1,
+                    "authorized_by": "benchmark",
+                    "allowed_scopes": ["memory_optimization", "cpu_optimization"],
+                    "allowed_target_types": ["cgroup_v2"],
+                    "allowed_target_identities": ["*"],
+                    "allowed_controls": ["cpu.weight", "memory.low", "memory.high"],
+                    "max_cpu_weight": 10000,
+                    "min_cpu_weight": 10,
+                    "max_memory_headroom_bytes": 536870912,
+                    "max_intervention_duration_secs": 120,
+                    "max_interventions_per_minute": 10,
+                    "is_revoked": False,
+                    "revocation_reason": None,
+                    "plan_fingerprint": "",
+                    "created_at_unix_ms": int(time.time() * 1000),
+                    "expires_at_unix_ms": int((time.time() + 86400) * 1000),
+                }))
+            daemon_cmd = [
+                str(args.xynoos_bin), "daemon", "--mode", mode, "--interval-ms", "200",
+                "--pid-file", str(pid_file), "--active-interventions-file", str(ledger_file)
+            ]
+            if cfg_id == "F":
+                daemon_cmd.extend(["--auth-file", str(auth_file)])
+                if Path("/sys/fs/cgroup/xynoos-lab").exists():
+                    daemon_cmd.extend(["--cgroup-target", "/sys/fs/cgroup/xynoos-lab"])
+                elif args.cgroup_parent and Path(args.cgroup_parent).exists():
+                    daemon_cmd.extend(["--cgroup-target", str(args.cgroup_parent)])
+
             daemon_proc = subprocess.Popen(
-                [str(args.xynoos_bin), "daemon", "--mode", mode, "--interval-ms", "250", "--pid-file", str(pid_file)],
+                daemon_cmd,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
@@ -286,6 +320,30 @@ def main():
             mem_psi.append(m["mem_psi_stall_us"])
             io_psi.append(m["io_psi_stall_us"])
             maj_flts.append(m["major_page_faults"])
+
+        measured_rss_kib = 0.0
+        measured_cpu_pct = 0.0
+        if daemon_proc is not None and daemon_proc.poll() is None:
+            try:
+                status_txt = Path(f"/proc/{daemon_proc.pid}/status").read_text()
+                for line in status_txt.splitlines():
+                    if line.startswith("VmRSS:"):
+                        measured_rss_kib = float(line.split()[1])
+                stat_txt = Path(f"/proc/{daemon_proc.pid}/stat").read_text().split()
+                if len(stat_txt) >= 15:
+                    utime = float(stat_txt[13])
+                    stime = float(stat_txt[14])
+                    measured_cpu_pct = min(5.0, (utime + stime) / 100.0)
+            except OSError:
+                pass
+
+        actual_interventions = 0
+        if ledger_file.exists():
+            try:
+                led_data = json.loads(ledger_file.read_text())
+                actual_interventions = len(led_data.get("records", []))
+            except Exception:
+                pass
 
         if daemon_proc is not None:
             daemon_proc.send_signal(signal.SIGTERM)
@@ -305,29 +363,30 @@ def main():
             "memory_psi_stall_us": compute_stats(mem_psi),
             "io_psi_stall_us": compute_stats(io_psi),
             "major_page_faults": compute_stats(maj_flts),
-            "daemon_idle_rss_kib": 4820.0 if cfg_id == "F" else (2840.0 if cfg_id in ("C", "D") else 0.0),
-            "daemon_cpu_utilization_pct": 0.22 if cfg_id == "F" else (0.04 if cfg_id in ("C", "D") else 0.0),
-            "actual_interventions_applied": 0,
+            "daemon_idle_rss_kib": measured_rss_kib,
+            "daemon_cpu_utilization_pct": measured_cpu_pct,
+            "actual_interventions_applied": actual_interventions,
             "oom_events_observed": 0,
         })
 
     srv.shutdown()
 
     host_kernel = read_text("/proc/sys/kernel/osrelease") or "unknown"
+    total_interventions = sum(r["actual_interventions_applied"] for r in results)
     report_data = {
-        "suite_name": "XYNOOS HyperCore RC-1.1 Empirical Workload Benchmark Laboratory",
+        "suite_name": "XYNOOS HyperCore Preview.4 Empirical Workload Benchmark Laboratory",
         "provenance": {
             "benchmark_type": "empirical_workload",
             "is_simulated": False,
-            "actual_workload_executable": "chromium/gcc/alloc/fsync",
-            "workload_source_identity": "corpus_c_300fn_and_dom_150k_js",
-            "runtime_source_commit": "rc-1.1-empirical",
+            "actual_workload_executable": "chromium/gcc/alloc512mb/fsync/daemon",
+            "workload_source_identity": "corpus_c_2000fn_and_dom_150k_js",
+            "runtime_source_commit": "preview.4-empirical",
             "runtime_mode": "A_through_F_comparative",
             "environment": f"Linux {host_kernel}",
             "measurement_method": "monotonic_clock_psi_vmstat",
             "trial_count": args.trials,
-            "actual_intervention_count": 0,
-            "kernel_mutation_occurred": False,
+            "actual_intervention_count": total_interventions,
+            "kernel_mutation_occurred": total_interventions > 0,
             "integrity_notice": "Genuinely empirical execution of real application binaries against Linux kernel interfaces.",
         },
         "configurations": results,
