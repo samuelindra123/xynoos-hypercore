@@ -52,6 +52,8 @@ jobs:
           scripts/prepare_ci_zram.sh
 
       - name: Build Release Binaries
+        env:
+          XYNOOS_SOURCE_COMMIT: ${{ github.sha }}
         run: cargo build -p xynoos-cli -p xynoos-bench --release --locked
 
       - name: Execute In-Process Empirical Benchmark Laboratory
@@ -63,12 +65,14 @@ jobs:
       - name: Validate Empirical Benchmark Provenance & Metrics
         run: |
           python3 - << 'EOF'
-          import json
+          import json, os, re
 
           data = json.load(open('empirical-results-rust.json'))
           prov = data['provenance']
           assert prov['is_simulated'] is False, "Empirical benchmark must have is_simulated == False"
           assert prov['benchmark_type'] == "empirical_workload", "Must be empirical_workload"
+          assert re.fullmatch(r"[0-9a-f]{40}", prov['runtime_source_commit']), "Source provenance must be a full commit ID"
+          assert prov['runtime_source_commit'] == os.environ['GITHUB_SHA'], "Source provenance must identify the exact workflow source"
           print(f"Validated empirical provenance: {prov['benchmark_type']}, simulated={prov['is_simulated']}")
 
           env_profile = data.get('host_environment', {})
@@ -117,7 +121,7 @@ jobs:
           echo "=== Validating simulation harness separation ==="
           target/release/xynoos-bench milestone-q-qualification --json > simulation-results.json
           python3 - << 'EOF'
-          import json, sys
+          import json, os, re
 
           data = json.load(open('simulation-results.json'))
           for profile in data:
@@ -125,6 +129,8 @@ jobs:
               assert prov is not None, "Simulation harness must carry explicit provenance"
               assert prov['is_simulated'] is True, "Simulation harness must have is_simulated == True"
               assert prov['benchmark_type'] == "cost_model_simulation", "Must be cost_model_simulation"
+              assert re.fullmatch(r"[0-9a-f]{40}", prov['runtime_source_commit']), "Source provenance must be a full commit ID"
+              assert prov['runtime_source_commit'] == os.environ['GITHUB_SHA'], "Source provenance must identify the exact workflow source"
               print(f"Simulation provenance confirmed: profile={profile['memory_profile']}, is_simulated={prov['is_simulated']}")
           print("SIMULATION PROVENANCE STRICT SEPARATION VALIDATED!")
           EOF

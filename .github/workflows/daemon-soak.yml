@@ -20,6 +20,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - name: Build Release Binaries
+        env:
+          XYNOOS_SOURCE_COMMIT: ${{ github.sha }}
         run: cargo build --release -p xynoos-bench -p xynoos-cli --locked
       - name: Execute Bounded Sustained Daemon Soak
         env:
