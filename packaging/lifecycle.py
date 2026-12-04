@@ -58,10 +58,12 @@ def main():
         require(field(deb, "Architecture") == "amd64", "Unexpected architecture")
         version = field(deb, "Version")
         depends = field(deb, "Depends")
-        require(depends and "${" not in depends, "Unexpanded/missing dependencies")
-        for dep in depends.split(","):
-            require(dep.strip().split()[0] in {"libc6", "libgcc-s1"}, "Unexpected runtime dependency")
+        if depends:
+            require("${" not in depends, "Unexpanded runtime dependencies")
+            for dep in depends.split(","):
+                require(dep.strip().split()[0] in {"libc6", "libgcc-s1"}, "Unexpected runtime dependency")
         data = subprocess.check_output(["dpkg-deb", "--fsys-tarfile", str(deb)])
+        binary_bytes = None
         with tarfile.open(fileobj=io.BytesIO(data)) as archive:
             files = []
             for member in archive:
@@ -75,7 +77,17 @@ def main():
                         or path == "usr/share/man/man1/xynoos.1.gz"
                         or path == "usr/share/lintian/overrides/xynoos-hypercore", "Unexpected installed path: " + path)
                 require(member.mode == (0o755 if path == "usr/bin/xynoos" else 0o644), "Wrong mode")
+                if path == "usr/bin/xynoos":
+                    binary_bytes = archive.extractfile(member).read()
                 files.append(path)
+        require(binary_bytes is not None, "Package executable is missing")
+        with tempfile.NamedTemporaryFile(prefix="xynoos-lifecycle-", suffix=".elf") as executable:
+            executable.write(binary_bytes)
+            executable.flush()
+            elf = command("readelf", "-h", "-l", "-d", "--version-info", executable.name).stdout
+        require("INTERP" not in elf and "NEEDED" not in elf and "GLIBC_" not in elf,
+                "Expected a static musl executable without glibc dependencies")
+        require(not depends, "Static musl package unexpectedly declares runtime dependencies")
         with tempfile.TemporaryDirectory(prefix="xynoos-lifecycle-") as directory:
             root = Path(directory)
             control = root / "control"
