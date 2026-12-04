@@ -98,11 +98,34 @@ def main():
                 require({p: p.read_bytes() for p in home.rglob("*") if p.is_file()} == preserved,
                         "User data changed")
 
+            def extracted_doctor():
+                require(command("dpkg-query", "-W", "-f=${Status}", PKG, ok=False).returncode != 0,
+                        "The fresh lifecycle container unexpectedly already has the package installed")
+                with tempfile.TemporaryDirectory(prefix="xynoos-extracted-") as directory:
+                    extraction = Path(directory)
+                    os.chmod(extraction, 0o755)
+                    payload = extraction / "payload"
+                    command("dpkg-deb", "--extract", str(deb), str(payload))
+                    os.chmod(payload, 0o755)
+                    binary = payload / "usr/bin/xynoos"
+                    result = json.loads(command(
+                        "/usr/sbin/runuser", "--preserve-environment", "-u", "nobody", "--",
+                        str(binary), "doctor", "--json", env=env).stdout)
+                    installation = result["installation"]
+                    require(installation["status"] == "NOT INSTALLED",
+                            "Extracted executable was reported as a dpkg installation")
+                    require(installation["executable_managed"] is False,
+                            "Extracted executable was reported as dpkg-owned")
+                    require(installation["executable_path"] == str(binary.resolve()),
+                            "Doctor did not identify the extracted executable path")
+                    unchanged()
+
             def install(package=deb, downgrade=False):
                 opts = ["--allow-downgrades"] if downgrade else []
                 command("apt-get", "install", "-y", "--no-install-recommends", *opts, str(package))
                 require(command("dpkg-query", "-W", "-f=${Status}", PKG).stdout == "install ok installed", "Not configured")
 
+            check("rootless_extracted_executable_not_reported_as_dpkg_managed", extracted_doctor)
             check("clean_install_dependency_resolution", install)
             installed = [Path("/") / p for p in files]
             RESULTS["footprint"] = {"regular_file_bytes": sum(p.stat().st_size for p in installed),
@@ -124,7 +147,13 @@ def main():
                     if argv[0] == "diagnose":
                         require("evidence_save_error" not in v, "Diagnostic tried to save")
                     if argv[0] == "doctor":
-                        require(v["installation"]["status"] == "DEBIAN PACKAGE", "Wrong health reporting")
+                        installation = v["installation"]
+                        require(installation["status"] == "DEBIAN PACKAGE", "Wrong health reporting")
+                        require(installation["package_version"] == version, "Wrong dpkg package version reported")
+                        require(installation["package_state"] == "install ok installed", "Wrong dpkg package state reported")
+                        require(installation["executable_managed"] is True, "Installed executable was not confirmed as dpkg-owned")
+                        require(installation["executable_path"] == "/usr/bin/xynoos", "Wrong dpkg-owned executable path reported")
+                        require(installation["integrity"] == "NOT CHECKED", "Doctor claimed an integrity check that it does not run")
                 for action in ("update", "rollback", "uninstall"):
                     for extra in ([], ["--json"]):
                         result = command("/usr/bin/xynoos", action, *extra, ok=False, env=env)
