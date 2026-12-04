@@ -2069,12 +2069,43 @@ mod tests {
             ..Default::default()
         })
         .unwrap();
-        let sample = daemon.telemetry_scheduler.collect_sample(None);
         let action = Action::MemoryLow { bytes: 4096 };
         let now_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_millis() as u64;
+        // Authorization must be tested independently of whichever pressure the
+        // hosted runner happens to report while the test suite is compiling.
+        let sample = crate::telemetry_scheduler::TelemetrySample {
+            schema_version: crate::telemetry_scheduler::TELEMETRY_SAMPLE_SCHEMA_VERSION,
+            timestamp_epoch_ms: now_ms,
+            elapsed_interval_ms: 1000,
+            mem_total_bytes: Some(4 * 1024 * 1024 * 1024),
+            mem_available_bytes: Some(3 * 1024 * 1024 * 1024),
+            mem_available_pct: Some(75.0),
+            swap_total_bytes: Some(2 * 1024 * 1024 * 1024),
+            swap_free_bytes: Some(2 * 1024 * 1024 * 1024),
+            swap_in_delta: 0,
+            swap_out_delta: 0,
+            pgmajfault_delta: 0,
+            psi_memory_some_avg10: Some(0.0),
+            psi_memory_full_avg10: Some(0.0),
+            psi_cpu_some_avg10: Some(0.0),
+            psi_io_some_avg10: Some(0.0),
+            psi_io_full_avg10: Some(0.0),
+            cpu_utilization_pct: Some(5.0),
+            cpu_throttle_delta: 0,
+            load_one: Some(0.1),
+            max_cpu_temp_c: Some(45.0),
+            ac_online: Some(true),
+            battery_capacity_pct: Some(100),
+            gpu_active: false,
+            gpu_freq_mhz: None,
+            cgroup_memory_current_bytes: None,
+            cgroup_memory_events_oom_delta: 0,
+            cgroup_memory_events_high_delta: 0,
+            evaluated_tier: crate::telemetry_scheduler::PollingTier::LowActivityIdle,
+        };
 
         assert!(authorize_runtime_intervention(
             &daemon.config,
