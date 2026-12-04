@@ -43,8 +43,15 @@ jobs:
 
       - name: Install System Workload Tools
         run: |
+          set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends gcc chromium jq util-linux
+          sudo apt-get install -y --no-install-recommends gcc jq util-linux
+          BROWSER="$(command -v google-chrome || true)"
+          if [ -z "$BROWSER" ]; then
+            echo "Required real browser executable google-chrome is unavailable on this runner." >&2
+            exit 1
+          fi
+          "$BROWSER" --version
 
       - name: Establish active disposable-runner ZRAM baseline
         run: |
