@@ -221,7 +221,7 @@ impl HostEnvironmentProfile {
             .and_then(|s| s.parse::<u64>().ok())
             .unwrap_or(0);
 
-        let swaps = fs::read_to_string("/proc/swaps")
+        let swaps: Vec<String> = fs::read_to_string("/proc/swaps")
             .unwrap_or_default()
             .lines()
             .skip(1)
@@ -968,7 +968,7 @@ pub fn run_rc1_empirical_qualification(args: &[String]) -> Result<(), Box<dyn Er
         memory_profile: "Observed CI host; resource limits read from the benchmark process cgroup".to_string(),
         memory_limit_bytes: benchmark_memory_limit,
         benchmark_process_cgroup: benchmark_cgroup,
-        memory_psi_scope: psi_scope,
+        memory_psi_scope: psi_scope.clone(),
         memory_pressure_observed: pressure_observed,
         adaptive_effectiveness_status: runtime_status.clone(),
         provenance,
