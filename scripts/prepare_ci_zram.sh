@@ -48,4 +48,5 @@ printf 'ACTIVE_ZRAM_SIZE_BYTES=%s\n' "$actual_size"
 printf 'ACTIVE_ZRAM_ALGORITHM=%s\n' "$selected_algorithm"
 printf 'ACTIVE_ZRAM_PRIORITY=%s\n' "$(awk -v dev="$device" 'NR > 1 && $1 == dev { print $5 }' /proc/swaps)"
 printf 'ZRAM_MM_STAT='; cat "$sysfs/mm_stat"
-swapon --show --output=NAME,TYPE,SIZE,USED,PRIO
+printf 'ACTIVE_SWAP_DEVICES:\n'
+cat /proc/swaps
