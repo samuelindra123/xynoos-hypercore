@@ -389,6 +389,38 @@ fn test_memory_planner_profile_and_actions() {
 }
 
 #[test]
+fn test_memory_planner_preserves_thp_without_workload_evidence() {
+    for (total_bytes, expected_profile) in [
+        (2 * 1024 * 1024 * 1024, MemoryProfile::VeryLowMemory),
+        (4 * 1024 * 1024 * 1024, MemoryProfile::LowMemoryLaptop),
+    ] {
+        let mut inv = SystemInventory::default();
+        inv.memory.total_bytes = total_bytes;
+        inv.memory.thp_enabled = Some("[always] madvise never".into());
+
+        assert_eq!(MemoryPlanner::determine_profile(&inv), expected_profile);
+        let actions = MemoryPlanner::plan(&inv);
+        let thp_action = actions
+            .iter()
+            .find(|action| action.target_setting == "transparent_hugepage.enabled")
+            .expect("observed THP mode should be represented in the plan");
+
+        assert_eq!(thp_action.action_id, "ACT-THP-PRESERVE");
+        assert_eq!(thp_action.classification, ActionClassification::Preserve);
+        assert_eq!(thp_action.current_observed_value, "[always] madvise never");
+        assert_eq!(thp_action.desired_value, "[always] madvise never");
+        assert_eq!(
+            thp_action.current_ownership,
+            ConfigurationOwnership::UnknownOwnership
+        );
+        assert!(thp_action.mutation.is_none());
+        assert!(!actions
+            .iter()
+            .any(|action| action.action_id == "ACT-THP-MADVISE"));
+    }
+}
+
+#[test]
 fn test_config_journal_lifecycle() {
     let root = std::env::temp_dir().join(format!("xynoos-journal-test-{}", std::process::id()));
     fs::create_dir_all(&root).unwrap();

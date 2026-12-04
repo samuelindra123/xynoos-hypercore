@@ -386,74 +386,36 @@ impl MemoryPlanner {
         }
 
         // 5. Transparent Huge Pages (THP) Planning
+        // Memory capacity alone is not evidence that changing THP improves this
+        // host's workloads. Preserve the observed mode until workload-specific
+        // measurements justify a change and ownership can be established.
         if let Some(thp) = &inv.memory.thp_enabled {
-            if thp.contains("[always]")
-                && (profile == MemoryProfile::VeryLowMemory
-                    || profile == MemoryProfile::LowMemoryLaptop)
-            {
-                actions.push(ConfigurationAction {
-                    schema_version: CONFIG_ACTION_SCHEMA_VERSION,
-                    action_id: "ACT-THP-MADVISE".into(),
-                    target_subsystem: ConfigSubsystem::TransparentHugePages,
-                    target_setting: "transparent_hugepage.enabled".into(),
-                    current_observed_value: "always".into(),
-                    desired_value: "madvise".into(),
-                    current_ownership: ConfigurationOwnership::KernelDefault,
-                    required_privileges: PrivilegeLevel::RequiresRoot,
-                    required_capability: "kernel.mm.thp".into(),
-                    expected_benefit:
-                        "Avoids memory bloating and direct compaction latency on low-RAM systems."
-                            .into(),
-                    potential_side_effects:
-                        "Applications wanting 2MB hugepages must issue madvise(MADV_HUGEPAGE)."
-                            .into(),
-                    confidence: ConfidenceLevel::Medium,
-                    reversibility: ReversibilityGuarantee::FullyReversible,
-                    classification: ActionClassification::Improve,
-                    authorization_scope: AuthorizationScope::MemoryOptimization,
-                    preconditions: vec!["thp_available".into()],
-                    dependencies: vec![],
-                    conflict_status: None,
-                    verification_procedure: VerificationProcedure::SysfsReadback {
-                        sysfs_path: "kernel/mm/transparent_hugepage/enabled".into(),
-                        expected_value: "madvise".into(),
-                    },
-                    reversal_procedure: ReversalProcedure::RestoreThp {
-                        original_mode: "always".into(),
-                    },
-                    persistence_requirements: PersistenceRequirement::RuntimeOnly,
-                    mutation: Some(TypedMutation::ConfigureTransparentHugePages {
-                        mode: "madvise".into(),
-                        original_mode: Some("always".into()),
-                    }),
-                });
-            } else {
-                actions.push(ConfigurationAction {
-                    schema_version: CONFIG_ACTION_SCHEMA_VERSION,
-                    action_id: "ACT-THP-PRESERVE".into(),
-                    target_subsystem: ConfigSubsystem::TransparentHugePages,
-                    target_setting: "transparent_hugepage.enabled".into(),
-                    current_observed_value: thp.clone(),
-                    desired_value: thp.clone(),
-                    current_ownership: ConfigurationOwnership::KernelDefault,
-                    required_privileges: PrivilegeLevel::Unprivileged,
-                    required_capability: "kernel.mm.thp".into(),
-                    expected_benefit: "Maintains current THP mode aligned with platform capacity."
+            actions.push(ConfigurationAction {
+                schema_version: CONFIG_ACTION_SCHEMA_VERSION,
+                action_id: "ACT-THP-PRESERVE".into(),
+                target_subsystem: ConfigSubsystem::TransparentHugePages,
+                target_setting: "transparent_hugepage.enabled".into(),
+                current_observed_value: thp.clone(),
+                desired_value: thp.clone(),
+                current_ownership: ConfigurationOwnership::UnknownOwnership,
+                required_privileges: PrivilegeLevel::Unprivileged,
+                required_capability: "kernel.mm.thp".into(),
+                expected_benefit:
+                    "Preserves the observed THP mode until workload-specific evidence justifies a change."
                         .into(),
-                    potential_side_effects: "None.".into(),
-                    confidence: ConfidenceLevel::High,
-                    reversibility: ReversibilityGuarantee::FullyReversible,
-                    classification: ActionClassification::Preserve,
-                    authorization_scope: AuthorizationScope::MemoryOptimization,
-                    preconditions: vec![],
-                    dependencies: vec![],
-                    conflict_status: None,
-                    verification_procedure: VerificationProcedure::NoOpPreserved,
-                    reversal_procedure: ReversalProcedure::NoOpPreserved,
-                    persistence_requirements: PersistenceRequirement::RuntimeOnly,
-                    mutation: None,
-                });
-            }
+                potential_side_effects: "None; no THP mutation is proposed.".into(),
+                confidence: ConfidenceLevel::High,
+                reversibility: ReversibilityGuarantee::FullyReversible,
+                classification: ActionClassification::Preserve,
+                authorization_scope: AuthorizationScope::MemoryOptimization,
+                preconditions: vec![],
+                dependencies: vec![],
+                conflict_status: None,
+                verification_procedure: VerificationProcedure::NoOpPreserved,
+                reversal_procedure: ReversalProcedure::NoOpPreserved,
+                persistence_requirements: PersistenceRequirement::RuntimeOnly,
+                mutation: None,
+            });
         }
 
         // 6. Userspace OOM Coexistence
