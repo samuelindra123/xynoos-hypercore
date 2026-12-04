@@ -58,10 +58,12 @@ def main():
         require(field(deb, "Architecture") == "amd64", "Unexpected architecture")
         version = field(deb, "Version")
         depends = field(deb, "Depends")
-        require(depends and "${" not in depends, "Unexpanded/missing dependencies")
-        for dep in depends.split(","):
-            require(dep.strip().split()[0] in {"libc6", "libgcc-s1"}, "Unexpected runtime dependency")
+        if depends:
+            require("${" not in depends, "Unexpanded runtime dependencies")
+            for dep in depends.split(","):
+                require(dep.strip().split()[0] in {"libc6", "libgcc-s1"}, "Unexpected runtime dependency")
         data = subprocess.check_output(["dpkg-deb", "--fsys-tarfile", str(deb)])
+        binary_bytes = None
         with tarfile.open(fileobj=io.BytesIO(data)) as archive:
             files = []
             for member in archive:
@@ -75,7 +77,17 @@ def main():
                         or path == "usr/share/man/man1/xynoos.1.gz"
                         or path == "usr/share/lintian/overrides/xynoos-hypercore", "Unexpected installed path: " + path)
                 require(member.mode == (0o755 if path == "usr/bin/xynoos" else 0o644), "Wrong mode")
+                if path == "usr/bin/xynoos":
+                    binary_bytes = archive.extractfile(member).read()
                 files.append(path)
+        require(binary_bytes is not None, "Package executable is missing")
+        with tempfile.NamedTemporaryFile(prefix="xynoos-lifecycle-", suffix=".elf") as executable:
+            executable.write(binary_bytes)
+            executable.flush()
+            elf = command("readelf", "-h", "-l", "-d", "--version-info", executable.name).stdout
+        require("INTERP" not in elf and "NEEDED" not in elf and "GLIBC_" not in elf,
+                "Expected a static musl executable without glibc dependencies")
+        require(not depends, "Static musl package unexpectedly declares runtime dependencies")
         with tempfile.TemporaryDirectory(prefix="xynoos-lifecycle-") as directory:
             root = Path(directory)
             control = root / "control"
@@ -98,11 +110,34 @@ def main():
                 require({p: p.read_bytes() for p in home.rglob("*") if p.is_file()} == preserved,
                         "User data changed")
 
+            def extracted_doctor():
+                require(command("dpkg-query", "-W", "-f=${Status}", PKG, ok=False).returncode != 0,
+                        "The fresh lifecycle container unexpectedly already has the package installed")
+                with tempfile.TemporaryDirectory(prefix="xynoos-extracted-") as directory:
+                    extraction = Path(directory)
+                    os.chmod(extraction, 0o755)
+                    payload = extraction / "payload"
+                    command("dpkg-deb", "--extract", str(deb), str(payload))
+                    os.chmod(payload, 0o755)
+                    binary = payload / "usr/bin/xynoos"
+                    result = json.loads(command(
+                        "/usr/sbin/runuser", "--preserve-environment", "-u", "nobody", "--",
+                        str(binary), "doctor", "--json", env=env).stdout)
+                    installation = result["installation"]
+                    require(installation["status"] == "NOT INSTALLED",
+                            "Extracted executable was reported as a dpkg installation")
+                    require(installation["executable_managed"] is False,
+                            "Extracted executable was reported as dpkg-owned")
+                    require(installation["executable_path"] == str(binary.resolve()),
+                            "Doctor did not identify the extracted executable path")
+                    unchanged()
+
             def install(package=deb, downgrade=False):
                 opts = ["--allow-downgrades"] if downgrade else []
                 command("apt-get", "install", "-y", "--no-install-recommends", *opts, str(package))
                 require(command("dpkg-query", "-W", "-f=${Status}", PKG).stdout == "install ok installed", "Not configured")
 
+            check("rootless_extracted_executable_not_reported_as_dpkg_managed", extracted_doctor)
             check("clean_install_dependency_resolution", install)
             installed = [Path("/") / p for p in files]
             RESULTS["footprint"] = {"regular_file_bytes": sum(p.stat().st_size for p in installed),
@@ -124,7 +159,13 @@ def main():
                     if argv[0] == "diagnose":
                         require("evidence_save_error" not in v, "Diagnostic tried to save")
                     if argv[0] == "doctor":
-                        require(v["installation"]["status"] == "DEBIAN PACKAGE", "Wrong health reporting")
+                        installation = v["installation"]
+                        require(installation["status"] == "DEBIAN PACKAGE", "Wrong health reporting")
+                        require(installation["package_version"] == version, "Wrong dpkg package version reported")
+                        require(installation["package_state"] == "install ok installed", "Wrong dpkg package state reported")
+                        require(installation["executable_managed"] is True, "Installed executable was not confirmed as dpkg-owned")
+                        require(installation["executable_path"] == "/usr/bin/xynoos", "Wrong dpkg-owned executable path reported")
+                        require(installation["integrity"] == "NOT CHECKED", "Doctor claimed an integrity check that it does not run")
                 for action in ("update", "rollback", "uninstall"):
                     for extra in ([], ["--json"]):
                         result = command("/usr/bin/xynoos", action, *extra, ok=False, env=env)
@@ -150,10 +191,17 @@ def main():
                 control_path = path / "DEBIAN/control"
                 lines = control_path.read_text().splitlines()
                 values = {"Version": new_version, "Depends": new_depends}
-                control_path.write_text("\n".join(
-                    f"{line.split(':')[0]}: {values[line.split(':')[0]]}"
-                    if line.split(":")[0] in values and values[line.split(":")[0]] is not None else line
-                    for line in lines) + "\n")
+                updated = []
+                missing = {key for key, value in values.items() if value is not None}
+                for line in lines:
+                    key, separator, _ = line.partition(":")
+                    if separator and key in values and values[key] is not None:
+                        updated.append(f"{key}: {values[key]}")
+                        missing.discard(key)
+                    else:
+                        updated.append(line)
+                updated.extend(f"{key}: {values[key]}" for key in sorted(missing))
+                control_path.write_text("\n".join(updated) + "\n")
                 output = root / (name + ".deb")
                 command("dpkg-deb", "--root-owner-group", "-b", str(path), str(output))
                 return output

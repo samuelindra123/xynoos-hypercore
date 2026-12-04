@@ -53,6 +53,8 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - name: Prepare locked source
         run: |
+          rustup toolchain install 1.82.0 --profile minimal
+          rustup target add --toolchain 1.82.0 x86_64-unknown-linux-musl
           rustup toolchain install 1.100.0 --profile minimal
           rustup default 1.100.0
           python3 packaging/prepare.py "$RUNNER_TEMP/debian-source"
@@ -64,6 +66,7 @@ jobs:
           set -euo pipefail
           docker run --rm --privileged --platform linux/amd64 \
             -v "$PWD:/work:ro" -v "$PWD/dist-debian:/out" \
+            -v "$HOME/.rustup/toolchains/1.82.0-x86_64-unknown-linux-gnu:/rust-toolchain:ro" \
             debian:trixie-slim@sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2 \
             bash /work/packaging/ci-build.sh 2>&1 | tee dist-debian/build.log
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

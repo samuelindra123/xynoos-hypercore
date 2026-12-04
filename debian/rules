@@ -4,6 +4,8 @@ include /usr/share/dpkg/pkg-info.mk
 export CARGO_HOME = $(CURDIR)/debian/cargo-home
 export CARGO_TARGET_DIR = $(CURDIR)/target
 export CARGO_NET_OFFLINE = true
+export PATH := /opt/xynoos-rust-toolchain/bin:$(PATH)
+export CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER = musl-gcc
 # Ignore host flags, remap varying build paths and target baseline x86-64.
 export RUSTFLAGS = --remap-path-prefix=$(CURDIR)=/usr/src/xynoos-hypercore -C target-cpu=x86-64 -C debuginfo=0 -C link-arg=-Wl,-z,relro,-z,now
 export CARGO_INCREMENTAL = 0
@@ -15,12 +17,16 @@ export XYNOOS_SOURCE_COMMIT = $(shell python3 -c 'import json; print(json.load(o
 override_dh_auto_configure:
 	test -d vendor
 	python3 packaging/validate_source.py
+	test "$$(rustc --version | awk '{print $$2}')" = "1.82.0"
+	test "$$(cargo --version | awk '{print $$2}')" = "1.82.0"
 	mkdir -p $(CARGO_HOME)
-	dpkg-query -W -f='$${source:Package} (= $${source:Version})\n' rustc > debian/rust-built-using
 	cp /usr/share/doc/libstd-rust-dev/copyright debian/RUST-STDLIB-NOTICES
 
 override_dh_auto_build:
-	cargo build --frozen --release -p xynoos-cli --bin xynoos --features debian-package
+	test -x /usr/bin/musl-gcc
+	test -d /opt/xynoos-rust-toolchain/lib/rustlib/x86_64-unknown-linux-musl/lib
+	cargo build --frozen --release --target x86_64-unknown-linux-musl \
+	  -p xynoos-cli --bin xynoos --features debian-package
 
 override_dh_auto_test:
 ifeq (,$(filter nocheck,$(DEB_BUILD_OPTIONS)))
@@ -28,17 +34,13 @@ ifeq (,$(filter nocheck,$(DEB_BUILD_OPTIONS)))
 endif
 
 override_dh_auto_install:
-	install -D -m 0755 target/release/xynoos debian/xynoos-hypercore/usr/bin/xynoos
-
-override_dh_gencontrol:
-	dh_gencontrol -- -Vxynoos:Built-Using="$$(cat debian/rust-built-using)"
+	install -D -m 0755 target/x86_64-unknown-linux-musl/release/xynoos debian/xynoos-hypercore/usr/bin/xynoos
 
 override_dh_strip:
 	dh_strip --no-automatic-dbgsym
 
 override_dh_auto_clean:
 	rm -rf target debian/cargo-home
-	rm -f debian/rust-built-using
 	rm -f debian/RUST-STDLIB-NOTICES
 
 # Cargo's immutable vendors include Cargo.toml.orig; dh_clean must retain them.

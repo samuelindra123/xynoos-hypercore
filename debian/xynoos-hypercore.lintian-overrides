@@ -1,3 +1,6 @@
 # This is an upstream CI package, not an upload to the Debian archive.
 # No Debian ITP bug exists, so claiming a Closes number would be false.
 xynoos-hypercore: initial-upload-closes-no-bugs
+# Lintian classifies the static PIE as a shared object (Debian #1068304);
+# artifact checks verify no PT_INTERP, DT_NEEDED, or GLIBC symbol versions.
+xynoos-hypercore: shared-library-lacks-prerequisites [usr/bin/xynoos]

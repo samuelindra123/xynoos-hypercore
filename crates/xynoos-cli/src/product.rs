@@ -1,11 +1,10 @@
 use serde_json::{json, Value};
-#[cfg(not(feature = "debian-package"))]
-use std::process::Command;
 use std::{
     error::Error,
     fs,
     io::IsTerminal,
     path::PathBuf,
+    process::Command,
     time::{Duration, Instant},
 };
 use xynoos_pressureiq::system::{collect_system, cpu_utilization, SystemSnapshot};
@@ -148,9 +147,128 @@ pub(crate) fn installation_info() -> Value {
 }
 #[cfg(feature = "debian-package")]
 fn manager(_args: &[String]) -> Result<Value, Box<dyn Error>> {
-    Ok(
-        json!({"status":"DEBIAN PACKAGE", "detail":"Managed by dpkg/APT; integrity is not checked here. Run dpkg --verify xynoos-hypercore."}),
-    )
+    const PACKAGE: &str = "xynoos-hypercore";
+    const DPKG_QUERY: &str = "/usr/bin/dpkg-query";
+
+    let executable = fs::canonicalize(std::env::current_exe()?)?;
+    let status = Command::new(DPKG_QUERY)
+        .args(["--show", "--showformat=${Status}\\t${Version}\\n", PACKAGE])
+        .output()?;
+
+    match status.status.code() {
+        Some(1) => {
+            return Ok(json!({
+                "status": "NOT INSTALLED",
+                "package": PACKAGE,
+                "package_state": "not_installed",
+                "executable_managed": false,
+                "executable_path": executable,
+                "integrity": "NOT CHECKED",
+                "detail": "dpkg-query reports no xynoos-hypercore package record; an extracted or standalone executable is not dpkg-managed."
+            }));
+        }
+        Some(0) => {}
+        _ => {
+            return Err(format!(
+                "dpkg-query could not read package status: {}",
+                String::from_utf8_lossy(&status.stderr).trim()
+            )
+            .into());
+        }
+    }
+
+    let status_output = String::from_utf8(status.stdout)?;
+    let files = Command::new(DPKG_QUERY)
+        .args(["--listfiles", PACKAGE])
+        .output()?;
+    if !files.status.success() {
+        return Err(
+            format!("dpkg-query could not verify the installed file list for {PACKAGE}").into(),
+        );
+    }
+
+    let file_list = String::from_utf8(files.stdout)?;
+    Ok(dpkg_installation_health(
+        &executable,
+        &status_output,
+        &file_list,
+    ))
+}
+
+#[cfg(feature = "debian-package")]
+fn dpkg_installation_health(
+    executable: &std::path::Path,
+    package_status: &str,
+    package_files: &str,
+) -> Value {
+    const PACKAGE: &str = "xynoos-hypercore";
+
+    let Some((state, version)) = package_status.trim().split_once('\t') else {
+        return json!({
+            "status": "UNVERIFIED",
+            "package": PACKAGE,
+            "executable_managed": false,
+            "executable_path": executable,
+            "integrity": "NOT CHECKED",
+            "detail": "dpkg-query returned malformed package status; package ownership was not asserted."
+        });
+    };
+    if state.is_empty() || version.is_empty() {
+        return json!({
+            "status": "UNVERIFIED",
+            "package": PACKAGE,
+            "executable_managed": false,
+            "executable_path": executable,
+            "integrity": "NOT CHECKED",
+            "detail": "dpkg-query returned incomplete package status; package ownership was not asserted."
+        });
+    }
+
+    if state != "install ok installed" {
+        let status = if state.starts_with("install ") {
+            "PACKAGE NOT CONFIGURED"
+        } else {
+            "NOT INSTALLED"
+        };
+        return json!({
+            "status": status,
+            "package": PACKAGE,
+            "package_state": state,
+            "package_version": version,
+            "executable_managed": false,
+            "executable_path": executable,
+            "integrity": "NOT CHECKED",
+            "detail": format!("dpkg reports {PACKAGE} state '{state}'; the running executable is not verified as an installed package file.")
+        });
+    }
+
+    let executable_text = executable.to_string_lossy();
+    let executable_managed = package_files
+        .lines()
+        .any(|line| line == executable_text.as_ref());
+    if !executable_managed {
+        return json!({
+            "status": "EXECUTABLE NOT DPKG-MANAGED",
+            "package": PACKAGE,
+            "package_state": state,
+            "package_version": version,
+            "executable_managed": false,
+            "executable_path": executable,
+            "integrity": "NOT CHECKED",
+            "detail": format!("dpkg reports {PACKAGE} {version} installed, but the current executable is not among its owned files; this may be a rootless extracted copy.")
+        });
+    }
+
+    json!({
+        "status": "DEBIAN PACKAGE",
+        "package": PACKAGE,
+        "package_state": state,
+        "package_version": version,
+        "executable_managed": true,
+        "executable_path": executable,
+        "integrity": "NOT CHECKED",
+        "detail": format!("Current executable is owned by dpkg package {PACKAGE} {version}; integrity is not checked here. Run dpkg --verify {PACKAGE}.")
+    })
 }
 #[cfg(not(feature = "debian-package"))]
 fn manager(args: &[String]) -> Result<Value, Box<dyn Error>> {
@@ -167,6 +285,65 @@ fn manager(args: &[String]) -> Result<Value, Box<dyn Error>> {
             .into());
     }
     Ok(serde_json::from_slice(&out.stdout)?)
+}
+
+#[cfg(all(test, feature = "debian-package"))]
+mod debian_installation_tests {
+    use super::dpkg_installation_health;
+    use std::path::Path;
+
+    #[test]
+    fn extracted_executable_is_not_misreported_as_package_managed() {
+        let health = dpkg_installation_health(
+            Path::new("/tmp/xynoos/root/usr/bin/xynoos"),
+            "install ok installed\t0.1.0~preview.4-1\n",
+            "/usr/bin/xynoos\n/usr/share/doc/xynoos-hypercore/copyright\n",
+        );
+
+        assert_eq!(health["status"], "EXECUTABLE NOT DPKG-MANAGED");
+        assert_eq!(health["package_version"], "0.1.0~preview.4-1");
+        assert_eq!(health["executable_managed"].as_bool(), Some(false));
+        assert_eq!(health["executable_path"], "/tmp/xynoos/root/usr/bin/xynoos");
+    }
+
+    #[test]
+    fn installed_package_is_reported_only_for_its_owned_executable() {
+        let health = dpkg_installation_health(
+            Path::new("/usr/bin/xynoos"),
+            "install ok installed\t0.1.0~preview.4-1\n",
+            "/usr/bin/xynoos\n/usr/share/doc/xynoos-hypercore/copyright\n",
+        );
+
+        assert_eq!(health["status"], "DEBIAN PACKAGE");
+        assert_eq!(health["package_version"], "0.1.0~preview.4-1");
+        assert_eq!(health["executable_managed"].as_bool(), Some(true));
+        assert_eq!(health["integrity"], "NOT CHECKED");
+    }
+
+    #[test]
+    fn intermediate_dpkg_state_is_not_reported_as_installed() {
+        let health = dpkg_installation_health(
+            Path::new("/usr/bin/xynoos"),
+            "install ok unpacked\t0.1.0~preview.4-1\n",
+            "/usr/bin/xynoos\n",
+        );
+
+        assert_eq!(health["status"], "PACKAGE NOT CONFIGURED");
+        assert_eq!(health["package_state"], "install ok unpacked");
+        assert_eq!(health["executable_managed"].as_bool(), Some(false));
+    }
+
+    #[test]
+    fn malformed_dpkg_status_fails_closed() {
+        let health = dpkg_installation_health(
+            Path::new("/usr/bin/xynoos"),
+            "unexpected output",
+            "/usr/bin/xynoos\n",
+        );
+
+        assert_eq!(health["status"], "UNVERIFIED");
+        assert_eq!(health["executable_managed"].as_bool(), Some(false));
+    }
 }
 fn availability<T>(result: &Result<T, xynoos_pressureiq::Error>) -> &'static str {
     match result {

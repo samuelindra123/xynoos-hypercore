@@ -1,31 +1,44 @@
 # Debian packaging and reproducible builds
 
 This is an upstream developer package, not an official Debian archive package
-or a signed release. See REPORT.md for measured status. Primary target: Debian 13
-Trixie amd64; MX based on Trixie requires independent validation. Only amd64 is
-declared. ARM, i386 and other architectures are not built or supported.
+or a signed release. See REPORT.md for measured status. The Debian 12 Bookworm
+and Debian 13 Trixie amd64 suites are the package lifecycle targets; physical
+MX/N5000 acceptance remains separate. Only amd64 is declared. ARM, i386 and
+other architectures are not built or supported.
 
-The actual Cargo package is `xynoos-cli`, version `0.1.0-preview.3`, with two binary
-targets. Only `xynoos` is installed. Debian maps the prerelease to
-`0.1.0~preview.3-1`, which sorts before `0.1.0`. The revision is packaging-specific;
-the upstream version is unchanged. Future releases must update Cargo and changelog
-together. Do not reuse a published version for different bytes.
+The current Cargo candidate is `xynoos-cli` version `0.1.0-preview.4`, with two
+binary targets. Only `xynoos` is installed. Debian maps the prerelease to
+`0.1.0~preview.4-1`, which sorts before `0.1.0`. This candidate is not a claim of
+publication; the public repository still needs an owner-approved signed release.
+The Debian revision is packaging-specific; the upstream version is unchanged.
+Future releases must update Cargo and changelog together. Do not reuse a
+published version for different bytes.
 
 The package uses source format 3.0 (quilt), debhelper-compat 13, standard
 `dpkg-buildpackage`, `dh_shlibdeps`, `dh_gencontrol` and `dh_fixperms`. It installs
 `/usr/bin/xynoos` (root:root 0755), documentation (0644) and a manual page.
 No maintainer scripts, conffiles, triggers, daemon, desktop or shell files exist.
-The ELF is dynamically linked; `${shlibs:Depends}` produces runtime constraints.
+The amd64 package targets static musl and does not require a glibc runtime or
+other shared-library package. CI rejects an ELF interpreter, shared library
+dependency, or glibc symbol-version requirement. `${shlibs:Depends}` is retained
+so any future dynamic dependency is resolved from the artifact.
 Do not substitute guessed dependency versions. No Python, OpenSSL, Rust compiler,
 Cargo, GPU library or systemd is required at runtime. The optional build feature
 `debian-package` disables the embedded installer and automatic diagnostic saving.
 
 The source uses `Option::is_none_or` (Rust 1.82). Locked dependencies declare
 requirements at or below that level. Rust 1.82 tests and release builds passed in
-CI and the manifests declare it. Trixie's packaged 1.85.1 passed clean builds; Bookworm's 1.63
-cannot compile this source or parse the v4 lockfile. Do not replace the system
-compiler or install rustup on the target desktop. Build on Trixie. Bookworm runtime
-tests passed and are separate from build support. CI also validates the existing 1.100.0
+CI and the manifests declare it. Bookworm's packaged Rust 1.63 cannot compile
+this source or parse the v4 lockfile. A prior Trixie package failed on Bookworm
+because Rust's prebuilt GNU standard library carried weak
+`pidfd_spawnp`/`pidfd_getpid` references versioned `GLIBC_2.39`; a Bookworm link
+sysroot and the older Rust 1.82.0 GNU toolchain retained those references. The
+package job now builds for `x86_64-unknown-linux-musl` with the pinned upstream
+Rust 1.82.0 toolchain and Trixie's `musl-tools`, producing a static binary with
+no glibc ABI dependency. CI rejects dynamic dependencies and executes the
+extracted and installed package on Bookworm and Trixie. This correction remains
+unqualified until the current-head lifecycle passes. Do not replace the system
+compiler or install rustup on the target desktop. CI also validates the 1.100.0
 toolchain; the signed release workflow is untouched.
 
 Sources: [Trixie rustc](https://packages.debian.org/trixie/rustc),
@@ -56,13 +69,15 @@ The 15 registry crates have MIT alternatives, with Unicode-3.0 additionally
 required for unicode-ident. The generator copies all LICENSE/COPYING/NOTICE/
 COPYRIGHT files, records authors, versions, checksums and declared licenses, and
 refuses unknown licenses or sources. It appends complete MIT license text per crate
-to Debian copyright, adding Unicode terms where required. Those notices and the compiler's standard
-library copyright are installed. Project code is GPL-3.0-only. `Built-Using`
-records the Rust source package version. Retain the matching Debian compiler
-source when redistributing; the snapshot identifies it. Vendoring is an upstream
-choice for exact dependency preservation, not a claim of Debian archive compliance.
-Debian archive inclusion would need a separate review and typically packaged Rust
-dependencies through dh-cargo. No cargo-deb or third-party build plugin is needed.
+to Debian copyright, adding Unicode terms where required. Those notices and the
+Rust standard-library license notice are installed. Project code is GPL-3.0-only.
+The package uses the upstream Rust toolchain distribution, so it does not emit a
+Debian `Built-Using` reference to an unrelated Trixie rustc source package. This
+is an upstream developer package, not a claim of Debian archive compliance.
+Debian archive inclusion would need a separate source and license review and
+typically packaged Rust dependencies through dh-cargo. Vendoring is an upstream
+choice for exact dependency preservation. No cargo-deb or third-party build
+plugin is needed.
 
 ## Isolated CI build
 
@@ -75,11 +90,16 @@ including the updates suite. Archive signatures
 remain mandatory. Historical expiry checks alone are disabled. This snapshot must
 be deliberately refreshed for security updates; it is not a runtime repository.
 
-`mmdebstrap` creates a clean build tarball. sbuild unshare extracts it independently
-twice, builds with networking disabled, an empty package-local CARGO_HOME,
-`--frozen`, generic x86-64 flags, remapped source paths and no incremental cache.
-`dpkg-buildpackage` derives SOURCE_DATE_EPOCH from changelog. The Git timestamp is
-recorded separately. No developer HOME, native CPU flags or host compiler is used.
+`mmdebstrap` creates a clean Trixie build tarball with `musl-tools`. The exact
+Rust 1.82.0 upstream toolchain and its `x86_64-unknown-linux-musl` standard
+library are archived with normalized metadata, mounted into each sbuild root,
+and identified by version output and SHA-256. sbuild unshare extracts the
+Trixie root independently twice, builds with networking disabled, an empty
+package-local CARGO_HOME, `--frozen`, generic x86-64 flags, remapped source paths
+and no incremental cache. The target linker is `musl-gcc`; no host libc sysroot
+is used. `dpkg-buildpackage` derives SOURCE_DATE_EPOCH from changelog. The Git
+timestamp is recorded separately. No developer HOME, native CPU flags or host
+compiler is used.
 
 The CI container runs these commands through the checked-in script:
 
@@ -114,7 +134,10 @@ builder; do not mix suites on the desktop. Namespace failure: use a disposable
 runner supporting user namespaces, never weaken desktop kernel settings. Snapshot
 failure: retry or deliberately update the pinned snapshot and repeat validation;
 never silently fall back to live repositories. Inspect full logs for lintian or
-build failures. The sole scoped override is `initial-upload-closes-no-bugs`:
-this upstream package is not a Debian archive upload, and no Debian ITP exists.
-Inventing a bug number would be incorrect. CI displays the override; no errors
-or applicable warnings are suppressed. Do not add overrides just to pass.
+build failures. The scoped overrides are `initial-upload-closes-no-bugs` (this
+upstream package is not a Debian archive upload, and no Debian ITP exists) and
+`shared-library-lacks-prerequisites` for `/usr/bin/xynoos`. Lintian treats this
+static PIE as a shared object (see [Debian bug #1068304](https://bugs.debian.org/1068304));
+the package artifact check independently requires no ELF interpreter,
+`DT_NEEDED` entries, or GLIBC symbol versions. No other errors or warnings are
+suppressed. Do not add overrides just to pass.
