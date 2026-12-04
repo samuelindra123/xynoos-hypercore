@@ -27,7 +27,7 @@ pub enum Subsystem {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProposedActionType {
-    /// Beneficial existing configuration detected; preserve without mutation.
+    /// Existing system state should remain unchanged; no mutation is proposed.
     Preserve,
     /// Beneficial optimization missing; propose configuring safely.
     Configure,
@@ -265,44 +265,22 @@ impl OptimizationPlan {
 
         // 4. Transparent Huge Pages (THP) Planning
         if let Some(thp) = &inv.memory.thp_enabled {
-            if thp.contains("[always]")
-                && inv.memory.total_bytes <= 4 * 1024 * 1024 * 1024
-                && inv.memory.total_bytes > 0
-            {
-                actions.push(ProposedAction {
-                    subsystem: Subsystem::Memory,
-                    action_type: ProposedActionType::Improve,
-                    target_parameter: "transparent_hugepage.enabled".into(),
-                    current_state: "always".into(),
-                    detected_ownership: ConfigurationOwnership::KernelDefault,
-                    required_capability: "kernel.mm.thp".into(),
-                    proposed_setting: Some("madvise".into()),
-                    rationale: "THP 'always' on general-purpose <= 4 GiB systems can induce memory bloat and compaction stalls under mixed multitasking; 'madvise' allows opt-in for high-throughput processes without system-wide overhead.".into(),
-                    expected_benefit: "Reduces memory fragmentation risk and eliminates unexpected compaction latency spikes.".into(),
-                    potential_trade_offs: "Applications requiring automatic 2MB pages must opt-in via madvise; compute/database workloads benefiting from system-wide 2MB TLB mappings may see slight TLB miss increases.".into(),
-                    required_privileges: PrivilegeLevel::RequiresRoot,
-                    reversibility: ReversibilityGuarantee::FullyReversible,
-                    confidence: ConfidenceLevel::Medium,
-                    evidence_references: vec!["thp:always".into(), format!("ram_bytes:{}", inv.memory.total_bytes)],
-                });
-            } else {
-                actions.push(ProposedAction {
-                    subsystem: Subsystem::Memory,
-                    action_type: ProposedActionType::Preserve,
-                    target_parameter: "transparent_hugepage.enabled".into(),
-                    current_state: thp.clone(),
-                    detected_ownership: ConfigurationOwnership::KernelDefault,
-                    required_capability: "kernel.mm.thp".into(),
-                    proposed_setting: None,
-                    rationale: "THP configuration is suitable for current memory capacity.".into(),
-                    expected_benefit: "Stable memory allocation behavior.".into(),
-                    potential_trade_offs: "None.".into(),
-                    required_privileges: PrivilegeLevel::Unprivileged,
-                    reversibility: ReversibilityGuarantee::VolatileRuntime,
-                    confidence: ConfidenceLevel::Medium,
-                    evidence_references: vec![format!("thp:{thp}")],
-                });
-            }
+            actions.push(ProposedAction {
+                subsystem: Subsystem::Memory,
+                action_type: ProposedActionType::Preserve,
+                target_parameter: "transparent_hugepage.enabled".into(),
+                current_state: thp.clone(),
+                detected_ownership: ConfigurationOwnership::UnknownOwnership,
+                required_capability: "kernel.mm.thp".into(),
+                proposed_setting: None,
+                rationale: "Preserve the observed THP mode; no workload-specific evidence justifies changing it.".into(),
+                expected_benefit: "Avoids an unsupported global THP change while keeping the host's current policy.".into(),
+                potential_trade_offs: "Workloads that may benefit from a different THP mode have not been assessed.".into(),
+                required_privileges: PrivilegeLevel::Unprivileged,
+                reversibility: ReversibilityGuarantee::VolatileRuntime,
+                confidence: ConfidenceLevel::High,
+                evidence_references: vec![format!("thp:{thp}")],
+            });
         }
 
         // 5. Storage I/O Scheduler Planning
@@ -446,6 +424,46 @@ impl OptimizationPlan {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_thp_plan_preserves_observed_mode_without_workload_evidence() {
+        for total_bytes in [
+            2 * 1024 * 1024 * 1024,
+            4 * 1024 * 1024 * 1024,
+            8 * 1024 * 1024 * 1024,
+            16 * 1024 * 1024 * 1024,
+        ] {
+            for observed_mode in [
+                "[always] madvise never",
+                "always [madvise] never",
+                "always madvise [never]",
+            ] {
+                let mut inv = SystemInventory::default();
+                inv.memory.total_bytes = total_bytes;
+                inv.memory.thp_enabled = Some(observed_mode.into());
+
+                let plan = OptimizationPlan::generate(&inv);
+                let thp_action = plan
+                    .actions
+                    .iter()
+                    .find(|action| action.target_parameter == "transparent_hugepage.enabled")
+                    .expect("observed THP mode should be represented in the plan");
+
+                assert_eq!(thp_action.action_type, ProposedActionType::Preserve);
+                assert_eq!(thp_action.current_state, observed_mode);
+                assert_eq!(thp_action.proposed_setting, None);
+                assert_eq!(
+                    thp_action.detected_ownership,
+                    ConfigurationOwnership::UnknownOwnership
+                );
+                assert_eq!(thp_action.required_privileges, PrivilegeLevel::Unprivileged);
+                assert!(!plan.actions.iter().any(|action| {
+                    action.target_parameter == "transparent_hugepage.enabled"
+                        && action.action_type == ProposedActionType::Improve
+                }));
+            }
+        }
+    }
 
     #[test]
     fn test_plan_generation_empty() {
