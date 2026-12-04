@@ -134,7 +134,10 @@ builder; do not mix suites on the desktop. Namespace failure: use a disposable
 runner supporting user namespaces, never weaken desktop kernel settings. Snapshot
 failure: retry or deliberately update the pinned snapshot and repeat validation;
 never silently fall back to live repositories. Inspect full logs for lintian or
-build failures. The sole scoped override is `initial-upload-closes-no-bugs`:
-this upstream package is not a Debian archive upload, and no Debian ITP exists.
-Inventing a bug number would be incorrect. CI displays the override; no errors
-or applicable warnings are suppressed. Do not add overrides just to pass.
+build failures. The scoped overrides are `initial-upload-closes-no-bugs` (this
+upstream package is not a Debian archive upload, and no Debian ITP exists) and
+`shared-library-lacks-prerequisites` for `/usr/bin/xynoos`. Lintian treats this
+static PIE as a shared object (see [Debian bug #1068304](https://bugs.debian.org/1068304));
+the package artifact check independently requires no ELF interpreter,
+`DT_NEEDED` entries, or GLIBC symbol versions. No other errors or warnings are
+suppressed. Do not add overrides just to pass.
