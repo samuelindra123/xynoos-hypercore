@@ -80,6 +80,7 @@ def main():
             require(record["daemon_rss_kib"] is not None, f"daemon RSS sample is missing: {identity}")
             require(record["daemon_peak_rss_kib"] is not None, f"daemon peak RSS sample is missing: {identity}")
             require(record["daemon_pss_kib"] is not None, f"daemon PSS sample is missing: {identity}")
+            require(record["daemon_cpu_time_ns"] is not None and record["daemon_cpu_time_ns"] > 0, f"daemon CPU runtime sample is unresolved: {identity}")
             require(record["daemon_cpu_seconds"] is not None, f"daemon CPU time sample is missing: {identity}")
             require(record["daemon_cpu_pct_one_logical_cpu"] is not None, f"daemon CPU percentage sample is missing: {identity}")
         if record["workload"] in ("dev_compile", "mixed_multitask"):

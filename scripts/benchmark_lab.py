@@ -303,20 +303,29 @@ def parse_proc_metrics(pid):
     }
 
 
-def process_cpu_ticks(pid):
-    stat = read_text(f"/proc/{pid}/stat")
-    if not stat:
-        return None
-    close_paren = stat.rfind(")")
-    fields = stat[close_paren + 1 :].split() if close_paren >= 0 else []
-    if len(fields) <= 12:
-        return None
+def process_cpu_runtimes_ns(pid):
+    task_root = Path(f"/proc/{pid}/task")
     try:
-        # /proc/<pid>/stat fields 14 and 15 (utime and stime), indexed
-        # from the state field after the parenthesized command name.
-        return int(fields[11]) + int(fields[12])
-    except ValueError:
+        task_paths = list(task_root.iterdir())
+    except OSError:
         return None
+    runtimes = {}
+    if not task_paths:
+        return None
+    for task_path in task_paths:
+        schedstat = read_text(task_path / "schedstat")
+        fields = schedstat.split() if schedstat else []
+        if not fields:
+            return None
+        try:
+            # The first /proc/<pid>/task/<tid>/schedstat field is CPU runtime ns.
+            runtime_ns = int(fields[0])
+        except ValueError:
+            return None
+        if runtime_ns < 0:
+            return None
+        runtimes[int(task_path.name)] = runtime_ns
+    return runtimes
 
 
 def write_cg(cg_dir, file_name, value):
@@ -494,7 +503,7 @@ def run_single_trial(
     daemon_pid_file = Path(work_dir) / "daemon.pid"
     daemon_out = Path(work_dir) / "daemon.json"
     daemon_metrics = {}
-    daemon_cpu_start_ticks = None
+    daemon_cpu_start_ns = None
     daemon_cpu_start_time = None
     bench_bin = str(Path(xynoos_bin).with_name("xynoos-bench"))
 
@@ -511,7 +520,7 @@ def run_single_trial(
         if daemon_proc.poll() is not None:
             daemon_out_fh.flush()
             raise RuntimeError(f"{mode_flag} daemon exited during startup: {read_text(daemon_out)}")
-        daemon_cpu_start_ticks = process_cpu_ticks(daemon_proc.pid)
+        daemon_cpu_start_ns = process_cpu_runtimes_ns(daemon_proc.pid)
         daemon_cpu_start_time = time.monotonic()
     elif candidate in ("candidate_e_transactional", "candidate_e_old_transactional"):
         # Historical aggressive static 55% session memory clamp
@@ -755,16 +764,24 @@ def run_single_trial(
     if daemon_proc is not None:
         if daemon_proc.poll() is None:
             daemon_metrics = parse_proc_metrics(daemon_proc.pid)
-            daemon_cpu_end_ticks = process_cpu_ticks(daemon_proc.pid)
+            daemon_cpu_end_ns = process_cpu_runtimes_ns(daemon_proc.pid)
             daemon_cpu_end_time = time.monotonic()
             if (
-                daemon_cpu_start_ticks is not None
-                and daemon_cpu_end_ticks is not None
+                daemon_cpu_start_ns is not None
+                and daemon_cpu_end_ns is not None
                 and daemon_cpu_start_time is not None
             ):
-                tick_rate = os.sysconf("SC_CLK_TCK")
-                daemon_cpu_seconds = max(0, daemon_cpu_end_ticks - daemon_cpu_start_ticks) / tick_rate
+                daemon_cpu_time_ns = sum(
+                    max(0, daemon_cpu_end_ns.get(tid, 0) - start_ns)
+                    for tid, start_ns in daemon_cpu_start_ns.items()
+                ) + sum(
+                    runtime_ns
+                    for tid, runtime_ns in daemon_cpu_end_ns.items()
+                    if tid not in daemon_cpu_start_ns
+                )
+                daemon_cpu_seconds = daemon_cpu_time_ns / 1_000_000_000
                 daemon_cpu_elapsed = daemon_cpu_end_time - daemon_cpu_start_time
+                daemon_metrics["cpu_time_ns"] = daemon_cpu_time_ns
                 daemon_metrics["cpu_seconds"] = daemon_cpu_seconds
                 daemon_metrics["cpu_pct_one_logical_cpu"] = (
                     daemon_cpu_seconds / daemon_cpu_elapsed * 100.0
@@ -901,6 +918,7 @@ def run_single_trial(
         "daemon_rss_kib": daemon_metrics.get("rss_kib"),
         "daemon_peak_rss_kib": daemon_metrics.get("peak_rss_kib"),
         "daemon_pss_kib": daemon_metrics.get("pss_kib"),
+        "daemon_cpu_time_ns": daemon_metrics.get("cpu_time_ns"),
         "daemon_cpu_seconds": daemon_metrics.get("cpu_seconds"),
         "daemon_cpu_pct_one_logical_cpu": daemon_metrics.get("cpu_pct_one_logical_cpu"),
         "daemon_fds": daemon_metrics.get("fd_count"),
@@ -1132,6 +1150,7 @@ def main():
                     "daemon_rss_kib": summarize([r["daemon_rss_kib"] for r in c_rows if r["daemon_rss_kib"] is not None]),
                     "daemon_peak_rss_kib": summarize([r["daemon_peak_rss_kib"] for r in c_rows if r["daemon_peak_rss_kib"] is not None]),
                     "daemon_pss_kib": summarize([r["daemon_pss_kib"] for r in c_rows if r["daemon_pss_kib"] is not None]),
+                    "daemon_cpu_time_ns": summarize([r["daemon_cpu_time_ns"] for r in c_rows if r["daemon_cpu_time_ns"] is not None]),
                     "daemon_cpu_seconds": summarize([r["daemon_cpu_seconds"] for r in c_rows if r["daemon_cpu_seconds"] is not None]),
                     "daemon_cpu_pct_one_logical_cpu": summarize([r["daemon_cpu_pct_one_logical_cpu"] for r in c_rows if r["daemon_cpu_pct_one_logical_cpu"] is not None]),
                 }
