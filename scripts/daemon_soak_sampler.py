@@ -60,6 +60,35 @@ def parse_proc_stat(contents: str, expected_pid: int | None = None) -> dict[str,
         raise ValueError("proc stat contains a nonnumeric counter") from exc
 
 
+def parse_pid_lock(contents: str, expected_pid: int) -> dict[str, Any]:
+    """Validate the daemon's compatibility PID line and durable identity record."""
+    lines = contents.splitlines()
+    if len(lines) < 2:
+        raise ValueError("PID lock is missing its JSON identity record")
+    try:
+        line_pid = int(lines[0].strip())
+    except ValueError as exc:
+        raise ValueError("PID lock first line is not a numeric PID") from exc
+    if line_pid != expected_pid:
+        raise ValueError(f"PID lock PID mismatch: expected {expected_pid}, got {line_pid}")
+
+    try:
+        record = json.loads(lines[1])
+    except json.JSONDecodeError as exc:
+        raise ValueError("PID lock second line is not a JSON identity record") from exc
+    if not isinstance(record, dict):
+        raise ValueError("PID lock identity record must be a JSON object")
+    if record.get("pid") != expected_pid:
+        raise ValueError("PID lock JSON identity PID does not match the expected process")
+    start_ticks = record.get("start_ticks")
+    if isinstance(start_ticks, bool) or not isinstance(start_ticks, int) or start_ticks < 0:
+        raise ValueError("PID lock JSON identity has no valid process start time")
+    boot_id = record.get("boot_id")
+    if boot_id is not None and (not isinstance(boot_id, str) or not boot_id):
+        raise ValueError("PID lock JSON identity has an invalid boot ID")
+    return record
+
+
 def parse_status(contents: str) -> dict[str, int]:
     """Read required RSS and context-switch counters from proc status text."""
     values: dict[str, int] = {}

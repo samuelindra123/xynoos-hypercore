@@ -115,25 +115,44 @@ jobs:
             echo "Daemon did not create its PID file within 30 seconds" >&2
             exit 1
           fi
-          test "$(cat "$PID_FILE")" = "$DPID"
           STARTUP_MS=$(( ($(date +%s%N) - START_WAIT_BEGIN) / 1000000 ))
-          EXPECTED_START_TICKS=$(python3 - "$DPID" <<'PY'
+          EXPECTED_START_TICKS=$(python3 - "$PID_FILE" "$DPID" <<'PY'
           import sys
           from pathlib import Path
-          from scripts.daemon_soak_sampler import parse_proc_stat
-          pid = int(sys.argv[1])
-          print(parse_proc_stat((Path('/proc') / str(pid) / 'stat').read_text(), pid)['process_start_ticks'])
+          sys.path.insert(0, str(Path.cwd() / 'scripts'))
+          from daemon_soak_sampler import parse_pid_lock, parse_proc_stat
+
+          pid_file = Path(sys.argv[1])
+          pid = int(sys.argv[2])
+          record = parse_pid_lock(pid_file.read_text(), pid)
+          live = parse_proc_stat((Path('/proc') / str(pid) / 'stat').read_text(), pid)
+          if record['start_ticks'] != live['process_start_ticks']:
+              raise SystemExit('PID lock start time does not match the live daemon process')
+          boot_id_path = Path('/proc/sys/kernel/random/boot_id')
+          if record.get('boot_id') is not None and boot_id_path.exists():
+              if record['boot_id'] != boot_id_path.read_text().strip():
+                  raise SystemExit('PID lock boot ID does not match the current runner boot')
+          print(record['start_ticks'])
           PY
           )
           echo "daemon_pid_ready_ms=$STARTUP_MS process_start_ticks=$EXPECTED_START_TICKS"
 
-          python3 scripts/daemon_soak_sampler.py \
-            --pid "$DPID" \
-            --duration-seconds "$SECS" \
-            --interval-seconds 15 \
-            --expected-start-ticks "$EXPECTED_START_TICKS" \
-            --csv "$TMPDIR_S/soak.csv" \
-            --summary "$TMPDIR_S/sample-summary.json"
+          if python3 scripts/daemon_soak_sampler.py \
+              --pid "$DPID" \
+              --duration-seconds "$SECS" \
+              --interval-seconds 15 \
+              --expected-start-ticks "$EXPECTED_START_TICKS" \
+              --csv "$TMPDIR_S/soak.csv" \
+              --summary "$TMPDIR_S/sample-summary.json" \
+              >"$TMPDIR_S/sampler.stdout" 2>"$TMPDIR_S/sampler.stderr"; then
+            cat "$TMPDIR_S/sampler.stdout"
+          else
+            SAMPLER_EXIT_CODE=$?
+            echo "Daemon soak sampler failed with exit code $SAMPLER_EXIT_CODE" >&2
+            cat "$TMPDIR_S/sampler.stderr" >&2 || true
+            cat "$TMPDIR_S/sampler.stdout" >&2 || true
+            exit "$SAMPLER_EXIT_CODE"
+          fi
 
           STATE=$(proc_state || true)
           if [ -z "$STATE" ] || [ "$STATE" = Z ] || [ "$STATE" = X ]; then
