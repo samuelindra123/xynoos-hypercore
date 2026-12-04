@@ -5,7 +5,7 @@ export CARGO_HOME = $(CURDIR)/debian/cargo-home
 export CARGO_TARGET_DIR = $(CURDIR)/target
 export CARGO_NET_OFFLINE = true
 export PATH := /opt/xynoos-rust-toolchain/bin:$(PATH)
-export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER = x86_64-linux-gnu-gcc
+export CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER = musl-gcc
 # Ignore host flags, remap varying build paths and target baseline x86-64.
 export RUSTFLAGS = --remap-path-prefix=$(CURDIR)=/usr/src/xynoos-hypercore -C target-cpu=x86-64 -C debuginfo=0 -C link-arg=-Wl,-z,relro,-z,now
 export CARGO_INCREMENTAL = 0
@@ -23,10 +23,10 @@ override_dh_auto_configure:
 	cp /usr/share/doc/libstd-rust-dev/copyright debian/RUST-STDLIB-NOTICES
 
 override_dh_auto_build:
-	test -f /opt/xynoos-bookworm-sysroot/usr/lib/x86_64-linux-gnu/libc.so
-	RUSTFLAGS="$(RUSTFLAGS) -C link-arg=--sysroot=/opt/xynoos-bookworm-sysroot" \
-	  cargo build --frozen --release --target x86_64-unknown-linux-gnu \
-	    -p xynoos-cli --bin xynoos --features debian-package
+	test -x /usr/bin/musl-gcc
+	test -d /opt/xynoos-rust-toolchain/lib/rustlib/x86_64-unknown-linux-musl/lib
+	cargo build --frozen --release --target x86_64-unknown-linux-musl \
+	  -p xynoos-cli --bin xynoos --features debian-package
 
 override_dh_auto_test:
 ifeq (,$(filter nocheck,$(DEB_BUILD_OPTIONS)))
@@ -34,7 +34,7 @@ ifeq (,$(filter nocheck,$(DEB_BUILD_OPTIONS)))
 endif
 
 override_dh_auto_install:
-	install -D -m 0755 target/x86_64-unknown-linux-gnu/release/xynoos debian/xynoos-hypercore/usr/bin/xynoos
+	install -D -m 0755 target/x86_64-unknown-linux-musl/release/xynoos debian/xynoos-hypercore/usr/bin/xynoos
 
 override_dh_strip:
 	dh_strip --no-automatic-dbgsym

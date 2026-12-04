@@ -10,9 +10,9 @@ import tomllib
 def main():
     source = json.loads(Path("packaging/source.json").read_text())
     assert re.fullmatch(r"[0-9a-f]{40}", source["commit"]), "Invalid source commit"
-    assert source["target"] == "x86_64-unknown-linux-gnu"
+    assert source["target"] == "x86_64-unknown-linux-musl"
     assert source["package_toolchain"] == "1.82.0"
-    assert source["runtime_abi_sysroot"] == "debian-bookworm-amd64"
+    assert source["runtime_abi"] == "static-musl-amd64"
     lock = Path("Cargo.lock").read_bytes()
     assert hashlib.sha256(lock).hexdigest() == source["cargo_lock_sha256"], "Lock mismatch"
     cargo = tomllib.loads(Path("crates/xynoos-cli/Cargo.toml").read_text())

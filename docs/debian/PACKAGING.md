@@ -18,7 +18,10 @@ The package uses source format 3.0 (quilt), debhelper-compat 13, standard
 `dpkg-buildpackage`, `dh_shlibdeps`, `dh_gencontrol` and `dh_fixperms`. It installs
 `/usr/bin/xynoos` (root:root 0755), documentation (0644) and a manual page.
 No maintainer scripts, conffiles, triggers, daemon, desktop or shell files exist.
-The ELF is dynamically linked; `${shlibs:Depends}` produces runtime constraints.
+The amd64 package targets static musl and does not require a glibc runtime or
+other shared-library package. CI rejects an ELF interpreter, shared library
+dependency, or glibc symbol-version requirement. `${shlibs:Depends}` is retained
+so any future dynamic dependency is resolved from the artifact.
 Do not substitute guessed dependency versions. No Python, OpenSSL, Rust compiler,
 Cargo, GPU library or systemd is required at runtime. The optional build feature
 `debian-package` disables the embedded installer and automatic diagnostic saving.
@@ -26,16 +29,17 @@ Cargo, GPU library or systemd is required at runtime. The optional build feature
 The source uses `Option::is_none_or` (Rust 1.82). Locked dependencies declare
 requirements at or below that level. Rust 1.82 tests and release builds passed in
 CI and the manifests declare it. Bookworm's packaged Rust 1.63 cannot compile
-this source or parse the v4 lockfile. A prior Trixie 1.85.1 package build passed
-on Trixie but its executable had weak `pidfd_spawnp` and `pidfd_getpid` references
-to `GLIBC_2.39`, so it could not run on Bookworm. The package job now injects the
-exact upstream Rust 1.82.0 toolchain into the isolated Trixie build root and
-links against a separately pinned Bookworm amd64 libc sysroot. CI records both
-input digests and executes the extracted and installed binary on Bookworm. This
-compatibility correction remains unqualified until the current-head Bookworm
-lifecycle passes. Do not replace the system compiler or install rustup on the
-target desktop. CI also validates the 1.100.0 toolchain; the signed release
-workflow is untouched.
+this source or parse the v4 lockfile. A prior Trixie package failed on Bookworm
+because Rust's prebuilt GNU standard library carried weak
+`pidfd_spawnp`/`pidfd_getpid` references versioned `GLIBC_2.39`; a Bookworm link
+sysroot and the older Rust 1.82.0 GNU toolchain retained those references. The
+package job now builds for `x86_64-unknown-linux-musl` with the pinned upstream
+Rust 1.82.0 toolchain and Trixie's `musl-tools`, producing a static binary with
+no glibc ABI dependency. CI rejects dynamic dependencies and executes the
+extracted and installed package on Bookworm and Trixie. This correction remains
+unqualified until the current-head lifecycle passes. Do not replace the system
+compiler or install rustup on the target desktop. CI also validates the 1.100.0
+toolchain; the signed release workflow is untouched.
 
 Sources: [Trixie rustc](https://packages.debian.org/trixie/rustc),
 [Bookworm rustc](https://packages.debian.org/bookworm/rustc),
@@ -86,17 +90,16 @@ including the updates suite. Archive signatures
 remain mandatory. Historical expiry checks alone are disabled. This snapshot must
 be deliberately refreshed for security updates; it is not a runtime repository.
 
-`mmdebstrap` creates a pinned Bookworm libc sysroot and a clean Trixie build
-tarball. The sysroot package list and archive checksum are retained in the
-artifact manifest. The exact Rust 1.82.0 upstream toolchain is archived with
-normalized metadata, mounted into each sbuild root, and identified by its
-version output and SHA-256. sbuild unshare extracts the combined Trixie root
-independently twice, builds with networking disabled, an empty package-local
-CARGO_HOME, `--frozen`, generic x86-64 flags, remapped source paths and no
-incremental cache. The target linker uses the Bookworm sysroot; build scripts
-and packaging tools run in the Trixie build environment. `dpkg-buildpackage`
-derives SOURCE_DATE_EPOCH from changelog. The Git timestamp is recorded
-separately. No developer HOME, native CPU flags or host compiler is used.
+`mmdebstrap` creates a clean Trixie build tarball with `musl-tools`. The exact
+Rust 1.82.0 upstream toolchain and its `x86_64-unknown-linux-musl` standard
+library are archived with normalized metadata, mounted into each sbuild root,
+and identified by version output and SHA-256. sbuild unshare extracts the
+Trixie root independently twice, builds with networking disabled, an empty
+package-local CARGO_HOME, `--frozen`, generic x86-64 flags, remapped source paths
+and no incremental cache. The target linker is `musl-gcc`; no host libc sysroot
+is used. `dpkg-buildpackage` derives SOURCE_DATE_EPOCH from changelog. The Git
+timestamp is recorded separately. No developer HOME, native CPU flags or host
+compiler is used.
 
 The CI container runs these commands through the checked-in script:
 

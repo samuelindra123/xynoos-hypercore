@@ -25,8 +25,8 @@ class SourceTests(unittest.TestCase):
             (root / "Cargo.lock").write_bytes(lock)
             (root / "crates/xynoos-cli/Cargo.toml").write_text('[package]\nversion="0.1.0-preview.3"\n')
             (root / "debian/changelog").write_text('xynoos-hypercore (0.1.0~preview.3-1) unstable; urgency=medium\n')
-            source = {"commit": "a" * 40, "target": "x86_64-unknown-linux-gnu", "package_toolchain": "1.82.0",
-                      "runtime_abi_sysroot": "debian-bookworm-amd64", "upstream_version": "0.1.0-preview.3",
+            source = {"commit": "a" * 40, "target": "x86_64-unknown-linux-musl", "package_toolchain": "1.82.0",
+                      "runtime_abi": "static-musl-amd64", "upstream_version": "0.1.0-preview.3",
                       "debian_upstream_version": "0.1.0~preview.3", "cargo_lock_sha256": hashlib.sha256(lock).hexdigest()}
             (root / "packaging/source.json").write_text(json.dumps(source))
             (root / "packaging/dependencies.json").write_text(json.dumps([{"name": "example", "version": "1.0.0", "checksum": "abc"}]))
