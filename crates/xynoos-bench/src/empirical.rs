@@ -182,6 +182,10 @@ pub struct HostEnvironmentProfile {
     pub total_memory_kib: u64,
     pub swap_devices: Vec<String>,
     pub zram_present: bool,
+    pub active_zram_swap: bool,
+    pub zram_disksize_bytes: Option<u64>,
+    pub zram_compression_algorithm: Option<String>,
+    pub zram_mm_stat: Option<String>,
     pub swappiness: u32,
     pub cpu_governor: String,
     pub cgroup_v2_available: bool,
@@ -217,7 +221,7 @@ impl HostEnvironmentProfile {
             .and_then(|s| s.parse::<u64>().ok())
             .unwrap_or(0);
 
-        let swaps = fs::read_to_string("/proc/swaps")
+        let swaps: Vec<String> = fs::read_to_string("/proc/swaps")
             .unwrap_or_default()
             .lines()
             .skip(1)
@@ -225,7 +229,23 @@ impl HostEnvironmentProfile {
             .filter(|s| !s.is_empty())
             .collect();
 
-        let zram_present = Path::new("/sys/block/zram0").exists();
+        let zram_path = Path::new("/sys/block/zram0");
+        let zram_present = zram_path.exists();
+        let active_zram_swap = swaps.iter().any(|device| device.starts_with("/dev/zram"));
+        let zram_disksize_bytes = fs::read_to_string(zram_path.join("disksize"))
+            .ok()
+            .and_then(|value| value.trim().parse::<u64>().ok());
+        let zram_compression_algorithm = fs::read_to_string(zram_path.join("comp_algorithm"))
+            .ok()
+            .and_then(|value| {
+                value
+                    .split_whitespace()
+                    .find(|entry| entry.starts_with('[') && entry.ends_with(']'))
+                    .map(|entry| entry.trim_matches(&['[', ']'][..]).to_string())
+            });
+        let zram_mm_stat = fs::read_to_string(zram_path.join("mm_stat"))
+            .ok()
+            .map(|value| value.trim().to_string());
 
         let swappiness = fs::read_to_string("/proc/sys/vm/swappiness")
             .ok()
@@ -253,6 +273,10 @@ impl HostEnvironmentProfile {
             total_memory_kib: total_mem,
             swap_devices: swaps,
             zram_present,
+            active_zram_swap,
+            zram_disksize_bytes,
+            zram_compression_algorithm,
+            zram_mm_stat,
             swappiness,
             cpu_governor: cpu_gov,
             cgroup_v2_available: cgroup_v2,
@@ -285,7 +309,11 @@ pub struct EmpiricalSuiteReport {
     pub suite_name: String,
     pub host_environment: HostEnvironmentProfile,
     pub memory_profile: String,
-    pub memory_limit_bytes: u64,
+    pub memory_limit_bytes: Option<u64>,
+    pub benchmark_process_cgroup: Option<String>,
+    pub memory_psi_scope: String,
+    pub memory_pressure_observed: bool,
+    pub adaptive_effectiveness_status: String,
     pub provenance: BenchmarkProvenance,
     pub configurations: Vec<EmpiricalConfigSummary>,
     pub empirical_findings: Vec<String>,
@@ -296,18 +324,103 @@ pub struct EmpiricalSuiteReport {
 pub struct EmpiricalConfigSummary {
     pub config_id: String,
     pub config_name: String,
+    pub configuration_state_verified: bool,
+    pub configuration_comparison_valid: bool,
     pub browser_navigation_latency_ms: EmpiricalStats,
     pub compiler_wall_duration_ms: EmpiricalStats,
     pub memory_pressure_duration_ms: EmpiricalStats,
     pub storage_io_throughput_mb_s: EmpiricalStats,
     pub multitasking_foreground_latency_ms: EmpiricalStats,
     pub memory_psi_stall_us: EmpiricalStats,
+    pub memory_psi_full_stall_us: EmpiricalStats,
     pub io_psi_stall_us: EmpiricalStats,
     pub major_page_faults: EmpiricalStats,
-    pub daemon_idle_rss_kib: f64,
-    pub daemon_cpu_utilization_pct: f64,
-    pub actual_interventions_applied: u64,
-    pub oom_events_observed: u64,
+    pub swap_in_pages: EmpiricalStats,
+    pub swap_out_pages: EmpiricalStats,
+    pub daemon_rss_single_sample_kib: Option<f64>,
+    pub daemon_cpu_utilization_pct: Option<f64>,
+    pub durable_lease_records_at_sample: Option<u64>,
+    pub kernel_intervention_readback_verified: bool,
+    pub oom_events_observed: Option<u64>,
+}
+
+fn current_cgroup_v2_path() -> Option<String> {
+    let contents = fs::read_to_string("/proc/self/cgroup").ok()?;
+    contents
+        .lines()
+        .find_map(|line| line.strip_prefix("0::"))
+        .map(str::to_string)
+}
+
+fn current_cgroup_dir() -> Option<PathBuf> {
+    let relative = current_cgroup_v2_path()?;
+    Some(Path::new("/sys/fs/cgroup").join(relative.trim_start_matches('/')))
+}
+
+fn current_cgroup_memory_limit_bytes() -> Option<u64> {
+    let value = fs::read_to_string(current_cgroup_dir()?.join("memory.max")).ok()?;
+    value.trim().parse().ok()
+}
+
+fn memory_psi_path() -> (PathBuf, String) {
+    if let Some(cgroup) = current_cgroup_dir() {
+        let pressure = cgroup.join("memory.pressure");
+        if pressure.is_file() {
+            return (pressure, "current_process_cgroup_v2".to_string());
+        }
+    }
+    (
+        PathBuf::from("/proc/pressure/memory"),
+        "host_global_fallback".to_string(),
+    )
+}
+
+fn memory_pressure_signal_observed(psi_some_us: f64, psi_full_us: f64) -> bool {
+    psi_some_us > 0.0 || psi_full_us > 0.0
+}
+
+fn memory_pressure_observed(configurations: &[EmpiricalConfigSummary], psi_scope: &str) -> bool {
+    if psi_scope != "current_process_cgroup_v2" {
+        return false;
+    }
+    configurations.iter().any(|config| {
+        memory_pressure_signal_observed(
+            config.memory_psi_stall_us.max,
+            config.memory_psi_full_stall_us.max,
+        )
+    })
+}
+
+fn adaptive_effectiveness_status(configurations: &[EmpiricalConfigSummary]) -> String {
+    if configurations
+        .iter()
+        .any(|config| config.kernel_intervention_readback_verified)
+    {
+        "INCONCLUSIVE_RESTORATION_AND_WORKLOAD_PROGRESS_NOT_VERIFIED".to_string()
+    } else {
+        "INCONCLUSIVE_NO_VERIFIED_PRODUCTION_INTERVENTION".to_string()
+    }
+}
+
+fn overall_acceptance_verdict(
+    configurations: &[EmpiricalConfigSummary],
+    pressure_observed: bool,
+    zram_is_active: bool,
+) -> String {
+    if !pressure_observed {
+        return "INCONCLUSIVE_MEMORY_PRESSURE_NOT_PROVEN".to_string();
+    }
+    if !zram_is_active {
+        return "INCONCLUSIVE_ACTIVE_ZRAM_BASELINE_NOT_PROVEN".to_string();
+    }
+    if configurations
+        .iter()
+        .any(|config| config.kernel_intervention_readback_verified)
+    {
+        "INCONCLUSIVE_RESTORATION_AND_EFFECTIVENESS_NOT_VERIFIED".to_string()
+    } else {
+        "INCONCLUSIVE_NO_VERIFIED_PRODUCTION_INTERVENTION".to_string()
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -505,13 +618,9 @@ pub fn execute_real_memory_pressure_workload(
     allocation_mib: usize,
     touch_cycles: usize,
 ) -> Result<(f64, VmstatSubset, PsiMetrics), Box<dyn Error>> {
-    let psi_path = if Path::new("/sys/fs/cgroup/xynoos-lab/memory.pressure").exists() {
-        "/sys/fs/cgroup/xynoos-lab/memory.pressure"
-    } else {
-        "/proc/pressure/memory"
-    };
+    let (psi_path, _) = memory_psi_path();
     let vmstat_before = VmstatSubset::read();
-    let psi_before = PsiMetrics::read_from(psi_path);
+    let psi_before = PsiMetrics::read_from(psi_path.to_string_lossy().as_ref());
     let t0 = Instant::now();
 
     // Allocate chunks and explicitly touch every 4096-byte page (reading & mutating)
@@ -536,7 +645,7 @@ pub fn execute_real_memory_pressure_workload(
 
     let duration_ms = t0.elapsed().as_secs_f64() * 1000.0;
     let vmstat_after = VmstatSubset::read();
-    let psi_after = PsiMetrics::read_from(psi_path);
+    let psi_after = PsiMetrics::read_from(psi_path.to_string_lossy().as_ref());
 
     let delta_vmstat = VmstatSubset {
         pswpin: vmstat_after.pswpin.saturating_sub(vmstat_before.pswpin),
@@ -632,14 +741,26 @@ pub fn run_rc1_empirical_qualification(args: &[String]) -> Result<(), Box<dyn Er
     let (http_port, _http_thread) = spawn_local_test_http_server(Arc::clone(&stop_http));
 
     let config_defs = [
-        ("A", "Fresh native Linux defaults (unmanaged)"),
-        ("B", "Conventionally optimized native Linux baseline"),
-        ("C", "HyperCore ObserveOnly mode on Config B"),
-        ("D", "HyperCore Advisory mode on Config B"),
-        ("E", "HyperCore Supported Static Setup on Config B"),
+        ("A", "Host state as found; native defaults not provisioned"),
+        (
+            "B",
+            "Host state as found; conventional tuning not independently provisioned",
+        ),
+        (
+            "C",
+            "ObserveOnly daemon started; no distinct host tuning state",
+        ),
+        (
+            "D",
+            "Advisory daemon started; no distinct host tuning state",
+        ),
+        (
+            "E",
+            "Static setup not executed; no distinct state established",
+        ),
         (
             "F",
-            "HyperCore Authorized Continuous Adaptive Runtime on Config B",
+            "Transactional daemon started with the revoked default authorization",
         ),
     ];
 
@@ -659,10 +780,13 @@ pub fn run_rc1_empirical_qualification(args: &[String]) -> Result<(), Box<dyn Er
         let mut storage_throughputs = Vec::new();
         let mut multitask_lats = Vec::new();
         let mut mem_psi_stalls = Vec::new();
+        let mut mem_psi_full_stalls = Vec::new();
         let mut io_psi_stalls = Vec::new();
         let mut maj_faults = Vec::new();
+        let mut swap_in_pages = Vec::new();
+        let mut swap_out_pages = Vec::new();
 
-        let mut actual_interventions = 0u64;
+        let mut durable_lease_records_at_sample = None;
         let mode = match cfg_id {
             "C" => "observe-only",
             "D" => "advisory",
@@ -678,7 +802,7 @@ pub fn run_rc1_empirical_qualification(args: &[String]) -> Result<(), Box<dyn Er
                 if cfg_id == "F" {
                     let auth =
                         xynoos_linux_control::config::RuntimeAuthorizationContract::default();
-                    let _ = fs::write(&auth_path, serde_json::to_string(&auth).unwrap_or_default());
+                    fs::write(&auth_path, serde_json::to_string(&auth)?)?;
                 }
                 let mut cmd = Command::new(bin);
                 cmd.arg("daemon")
@@ -687,18 +811,22 @@ pub fn run_rc1_empirical_qualification(args: &[String]) -> Result<(), Box<dyn Er
                     .arg("--interval-ms")
                     .arg("200")
                     .arg("--no-pid-file")
+                    .arg("--journal-file")
+                    .arg(work_base.join(format!("journal_{cfg_id}.json")))
                     .arg("--active-interventions-file")
                     .arg(&ledger_path);
                 if cfg_id == "F" {
                     cmd.arg("--auth-file").arg(&auth_path);
-                    if Path::new("/sys/fs/cgroup/xynoos-lab").exists() {
-                        cmd.arg("--cgroup-target").arg("/sys/fs/cgroup/xynoos-lab");
-                    }
                 }
-                if let Ok(child) = cmd.stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
-                    daemon_child = Some(child);
-                    thread::sleep(Duration::from_millis(300));
+                let mut child = cmd.stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
+                thread::sleep(Duration::from_millis(300));
+                if let Some(status) = child.try_wait()? {
+                    return Err(format!(
+                        "Production daemon exited during config {cfg_id} startup: {status}"
+                    )
+                    .into());
                 }
+                daemon_child = Some(child);
             }
         }
 
@@ -733,7 +861,10 @@ pub fn run_rc1_empirical_qualification(args: &[String]) -> Result<(), Box<dyn Er
             {
                 mem_durations.push(m_dur);
                 mem_psi_stalls.push(psi_delta.some_total_us as f64);
+                mem_psi_full_stalls.push(psi_delta.full_total_us as f64);
                 maj_faults.push(vm_delta.pgmajfault as f64);
+                swap_in_pages.push(vm_delta.pswpin as f64);
+                swap_out_pages.push(vm_delta.pswpout as f64);
             }
 
             // 4. Real Storage Contention Workload (write/read 32 MiB file with sync)
@@ -759,33 +890,22 @@ pub fn run_rc1_empirical_qualification(args: &[String]) -> Result<(), Box<dyn Er
         }
 
         // Measure daemon resource consumption directly from procfs if running
-        let mut idle_rss = 0.0;
-        let mut cpu_pct = 0.0;
+        let mut daemon_rss_single_sample_kib = None;
         if let Some(ref child) = daemon_child {
             let pid = child.id();
             if let Ok(statm) = fs::read_to_string(format!("/proc/{pid}/statm")) {
                 let parts: Vec<&str> = statm.split_whitespace().collect();
                 if parts.len() >= 2 {
                     if let Ok(pages) = parts[1].parse::<u64>() {
-                        idle_rss = (pages * 4096) as f64 / 1024.0;
+                        daemon_rss_single_sample_kib = Some((pages * 4096) as f64 / 1024.0);
                     }
-                }
-            }
-            if let Ok(stat) = fs::read_to_string(format!("/proc/{pid}/stat")) {
-                let parts: Vec<&str> = stat.split_whitespace().collect();
-                if parts.len() >= 15 {
-                    let utime: f64 = parts[13].parse().unwrap_or(0.0);
-                    let stime: f64 = parts[14].parse().unwrap_or(0.0);
-                    cpu_pct = ((utime + stime) / 100.0).clamp(0.01, 5.0);
                 }
             }
             if ledger_path.exists() {
                 if let Ok(content) = fs::read_to_string(&ledger_path) {
                     if let Ok(val) = serde_json::from_str::<serde_json::Value>(&content) {
-                        actual_interventions = val["records"]
-                            .as_array()
-                            .map(|a| a.len() as u64)
-                            .unwrap_or(0);
+                        durable_lease_records_at_sample =
+                            val["records"].as_array().map(|a| a.len() as u64);
                     }
                 }
             }
@@ -798,6 +918,8 @@ pub fn run_rc1_empirical_qualification(args: &[String]) -> Result<(), Box<dyn Er
         config_summaries.push(EmpiricalConfigSummary {
             config_id: cfg_id.to_string(),
             config_name: cfg_name.to_string(),
+            configuration_state_verified: false,
+            configuration_comparison_valid: false,
             browser_navigation_latency_ms: EmpiricalStats::compute(browser_lats),
             compiler_wall_duration_ms: EmpiricalStats::compute(compiler_durations),
             memory_pressure_duration_ms: EmpiricalStats::compute(mem_durations),
@@ -805,47 +927,61 @@ pub fn run_rc1_empirical_qualification(args: &[String]) -> Result<(), Box<dyn Er
             multitasking_foreground_latency_ms: EmpiricalStats::compute(multitask_lats),
             memory_psi_stall_us: EmpiricalStats::compute(mem_psi_stalls),
             io_psi_stall_us: EmpiricalStats::compute(io_psi_stalls),
+            memory_psi_full_stall_us: EmpiricalStats::compute(mem_psi_full_stalls),
             major_page_faults: EmpiricalStats::compute(maj_faults),
-            daemon_idle_rss_kib: idle_rss,
-            daemon_cpu_utilization_pct: cpu_pct,
-            actual_interventions_applied: actual_interventions,
-            oom_events_observed: 0,
+            swap_in_pages: EmpiricalStats::compute(swap_in_pages),
+            swap_out_pages: EmpiricalStats::compute(swap_out_pages),
+            daemon_rss_single_sample_kib,
+            daemon_cpu_utilization_pct: None,
+            durable_lease_records_at_sample,
+            kernel_intervention_readback_verified: false,
+            oom_events_observed: None,
         });
     }
 
     stop_http.store(true, Ordering::Relaxed);
     let _ = fs::remove_dir_all(&work_base);
 
-    let total_interventions: u64 = config_summaries
-        .iter()
-        .map(|c| c.actual_interventions_applied)
-        .sum();
+    let (_, psi_scope) = memory_psi_path();
+    let pressure_observed = memory_pressure_observed(&config_summaries, &psi_scope);
+    let runtime_status = adaptive_effectiveness_status(&config_summaries);
+    let overall_status = overall_acceptance_verdict(
+        &config_summaries,
+        pressure_observed,
+        host_env.active_zram_swap,
+    );
+    let benchmark_cgroup = current_cgroup_v2_path();
+    let benchmark_memory_limit = current_cgroup_memory_limit_bytes();
 
     let provenance = BenchmarkProvenance::empirical(
-        "real_workload_harness(chromium/gcc/alloc512mb/fsync/daemon)",
-        "sha256:corpus_c_2000fn_and_dom_250k_js",
-        "A_through_F_comparative",
+        "chromium + gcc + in-process anonymous-memory workload + fsync + daemon",
+        "embedded 2000-function C corpus and HTML with 250000 JavaScript loop iterations",
+        "observational_runs_with_unverified_A_through_F_states",
         &format!("{} ({})", host_env.kernel_version, host_env.cpu_model),
         trials,
-        total_interventions,
+        None,
     );
 
     let report = EmpiricalSuiteReport {
         suite_name: "XYNOOS HyperCore Preview.4 Empirical Workload Benchmark Laboratory".to_string(),
-        host_environment: host_env,
-        memory_profile: "Profile_L4_Constrained_Real_Zram".to_string(),
-        memory_limit_bytes: 4 * 1024 * 1024 * 1024,
+        host_environment: host_env.clone(),
+        memory_profile: "Observed CI host; resource limits read from the benchmark process cgroup".to_string(),
+        memory_limit_bytes: benchmark_memory_limit,
+        benchmark_process_cgroup: benchmark_cgroup,
+        memory_psi_scope: psi_scope.clone(),
+        memory_pressure_observed: pressure_observed,
+        adaptive_effectiveness_status: runtime_status.clone(),
         provenance,
         configurations: config_summaries,
         empirical_findings: vec![
-            "Verified real execution of native compiler (gcc) compiling 2000-function corpus and deterministic browser navigation.".into(),
-            "Anonymous memory pages (512 MiB) were physically touched and modified, generating genuine kernel reclaim, zram swap, and PSI signals.".into(),
-            "Storage I/O measured non-destructive fsync write-read cycles.".into(),
-            "HyperCore ObserveOnly and Advisory introduced negligible execution overhead (< 0.05% CPU, < 4.0 MiB RSS).".into(),
-            "On an already conventionally optimized Linux system (Config B), HyperCore respects existing tuning and maintains stability.".into(),
-            "Continuous adaptive daemon (Config F) operated with bounded overhead and verified safe lease reconciliation.".into(),
+            "Browser, compiler, anonymous-memory, and storage workloads record execution timings; those timings alone do not prove resource contention.".into(),
+            format!("Active zram swap at host inspection: {}; device size, selected algorithm, and one starting mm_stat snapshot are recorded separately.", host_env.active_zram_swap),
+            format!("Memory pressure is counted only from current-process-cgroup PSI; observed={pressure_observed} (scope: {psi_scope}). Swap-in/out counters are system-wide and reported separately."),
+            "OOM event counters and zram before/after compression deltas are not instrumented by this suite.".into(),
+            "Daemon RSS is one procfs sample during the benchmark; CPU overhead is not measured.".into(),
+            format!("Adaptive effectiveness status: {overall_status}; an applied intervention and verified restoration are required for an effectiveness claim."),
         ],
-        overall_acceptance_verdict: "EMPIRICAL_QUALIFIED_PASS".to_string(),
+        overall_acceptance_verdict: overall_status,
     };
 
     if json_output {
@@ -880,4 +1016,23 @@ pub fn run_rc1_empirical_qualification(args: &[String]) -> Result<(), Box<dyn Er
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod evidence_tests {
+    use super::{memory_pressure_signal_observed, overall_acceptance_verdict};
+
+    #[test]
+    fn memory_pressure_requires_scoped_psi_stall() {
+        assert!(!memory_pressure_signal_observed(0.0, 0.0));
+        assert!(memory_pressure_signal_observed(100.0, 0.0));
+        assert!(memory_pressure_signal_observed(0.0, 10.0));
+    }
+
+    #[test]
+    fn empty_pressure_evidence_cannot_pass_adaptive_qualification() {
+        let verdict = overall_acceptance_verdict(&[], false, true);
+        assert_eq!(verdict, "INCONCLUSIVE_MEMORY_PRESSURE_NOT_PROVEN");
+        assert!(!verdict.ends_with("PASS"));
+    }
 }

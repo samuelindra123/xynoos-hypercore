@@ -172,9 +172,24 @@ fn test_daemon_record_and_persist_intervention_creates_durable_ledger() {
         evaluated_tier: PollingTier::SteadyState,
     };
 
-    daemon.record_and_persist_intervention(
-        target_id, control, cg_ino, ctrl_ino, 100, 200, 30_000, &sample, 1000,
-    );
+    fs::write(&ledger_path, "{corrupt ledger").unwrap();
+    assert!(daemon
+        .record_and_persist_intervention(
+            target_id, control, cg_ino, ctrl_ino, 100, 200, 30_000, &sample, 999,
+        )
+        .is_err());
+    assert_eq!(fs::read_to_string(&ledger_path).unwrap(), "{corrupt ledger");
+    assert!(daemon
+        .continuous_coordinator
+        .active_interventions
+        .is_empty());
+    fs::remove_file(&ledger_path).unwrap();
+
+    daemon
+        .record_and_persist_intervention(
+            target_id, control, cg_ino, ctrl_ino, 100, 200, 30_000, &sample, 1000,
+        )
+        .unwrap();
 
     // Verify in-memory coordinator has intervention
     assert_eq!(daemon.continuous_coordinator.active_interventions.len(), 1);
@@ -190,8 +205,17 @@ fn test_daemon_record_and_persist_intervention_creates_durable_ledger() {
     assert_eq!(loaded.records[0].applied_value, 200);
 
     // Revert all: must revert in-memory and clean up durable ledger on disk
-    let count = daemon.revert_all_active_interventions();
+    let count = daemon
+        .revert_all_active_interventions_at(Some(&cgroup_root))
+        .unwrap();
     assert_eq!(count, 1);
+    assert_eq!(
+        fs::read_to_string(cgroup_root.join(target_id).join(control))
+            .unwrap()
+            .trim(),
+        "100",
+        "durable recovery must restore the recorded baseline before clearing state"
+    );
     assert!(daemon
         .continuous_coordinator
         .active_interventions

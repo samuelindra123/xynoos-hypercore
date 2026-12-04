@@ -116,7 +116,9 @@ fn test_workload_classification_heuristics() {
 #[test]
 fn test_continuous_coordinator_multi_resource_arbitration() {
     let mut coordinator = ContinuousCoordinator::new();
-    let auth = RuntimeAuthorizationContract::default();
+    let auth = RuntimeAuthorizationContract::new("benchmark", "test-plan", 1, 300_000)
+        .with_exact_target_identity("workload")
+        .unwrap();
 
     let mut sample = TelemetrySample {
         schema_version: TELEMETRY_SAMPLE_SCHEMA_VERSION,
@@ -173,12 +175,23 @@ fn test_continuous_coordinator_multi_resource_arbitration() {
     let res = coordinator.can_intervene("workload", "cpu.weight", &sample, &auth, 100_000);
     assert!(res.is_err());
     assert!(res.unwrap_err().contains("low battery"));
+    sample.ac_online = Some(true);
+    sample.battery_capacity_pct = Some(80);
+
+    // A completed one-shot transaction still counts toward cooldown/rate limits,
+    // even though it is not a sustained intervention lease.
+    coordinator.record_intervention_completed(100_000);
+    let res = coordinator.can_intervene("workload", "cpu.weight", &sample, &auth, 100_001);
+    assert!(res.is_err());
+    assert!(res.unwrap_err().contains("Cooldown"));
 }
 
 #[test]
 fn test_oscillation_circuit_breaker() {
     let mut coordinator = ContinuousCoordinator::new();
-    let auth = RuntimeAuthorizationContract::default();
+    let auth = RuntimeAuthorizationContract::new("benchmark", "test-plan", 1, 300_000)
+        .with_exact_target_identity("target_cgroup")
+        .unwrap();
 
     let sample = TelemetrySample {
         schema_version: TELEMETRY_SAMPLE_SCHEMA_VERSION,

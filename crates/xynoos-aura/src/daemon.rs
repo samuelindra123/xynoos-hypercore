@@ -50,6 +50,43 @@ fn process_start_ticks(pid: u32) -> Option<u64> {
     after.split_whitespace().nth(19)?.parse::<u64>().ok()
 }
 
+fn runtime_target_identity(path: &Path) -> Result<String, String> {
+    let root = Path::new("/sys/fs/cgroup");
+    let relative = path
+        .strip_prefix(root)
+        .map_err(|_| "runtime target is outside the cgroup v2 mount".to_string())?;
+    let relative = relative
+        .to_str()
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| "runtime target has no canonical cgroup identity".to_string())?;
+    xynoos_linux_control::config::fs_safety::validate_cgroup_path(relative).map_err(str::to_string)
+}
+
+fn authorize_runtime_intervention(
+    config: &DaemonConfig,
+    coordinator: &mut crate::continuous_coordinator::ContinuousCoordinator,
+    authorization: &xynoos_linux_control::config::RuntimeAuthorizationContract,
+    action: Action,
+    sample: &crate::telemetry_scheduler::TelemetrySample,
+    now_ms: u64,
+) -> Result<String, String> {
+    let target_id = config
+        .cgroup_target
+        .as_deref()
+        .ok_or_else(|| "transactional runtime has no configured cgroup target".to_string())
+        .and_then(runtime_target_identity)?;
+    coordinator
+        .can_intervene(
+            &target_id,
+            action.control_filename(),
+            sample,
+            authorization,
+            now_ms,
+        )
+        .map_err(str::to_string)?;
+    Ok(target_id)
+}
+
 /// Read current resident set size (bytes) of this process from `/proc/self/statm`.
 pub fn process_rss_bytes() -> Option<usize> {
     let statm = fs::read_to_string("/proc/self/statm").ok()?;
@@ -727,8 +764,8 @@ impl AuraDaemon {
         })
     }
 
-    /// Menerapkan intervensi cgroup secara tahan banting (durable) dengan mendaftarkannya
-    /// ke memory coordinator dan menyimpannya ke ledger persisten di disk sebelum eksekusi kernel.
+    /// Persist a verified, already-applied cgroup lease before registering it for evaluation.
+    /// The caller must keep its transaction journal until this durable ledger write succeeds.
     #[allow(clippy::too_many_arguments)]
     pub fn record_and_persist_intervention(
         &mut self,
@@ -741,9 +778,59 @@ impl AuraDaemon {
         lease_duration_ms: u64,
         sample: &crate::telemetry_scheduler::TelemetrySample,
         now_ms: u64,
-    ) {
+    ) -> Result<(), String> {
+        let target_id = xynoos_linux_control::config::fs_safety::validate_cgroup_path(target_id)
+            .map_err(str::to_string)?;
+        if !matches!(
+            control,
+            "memory.low" | "memory.high" | "memory.max" | "cpu.weight" | "io.weight"
+        ) {
+            return Err("Unsupported cgroup control for durable intervention ledger".into());
+        }
+        if lease_duration_ms == 0 {
+            return Err("Durable intervention lease must have a positive duration".into());
+        }
+        let ledger_path = self
+            .config
+            .active_interventions_file
+            .as_deref()
+            .ok_or_else(|| "Durable intervention ledger path is not configured".to_string())?;
+        let mut ledger = DurableInterventionLedger::load(ledger_path)
+            .map_err(|error| format!("Could not validate durable intervention ledger: {error}"))?
+            .unwrap_or_else(|| {
+                DurableInterventionLedger::new(
+                    xynoos_linux_control::journal::current_boot_id().unwrap_or_default(),
+                )
+            });
+
+        let record = DurableInterventionRecord {
+            lease_id: format!(
+                "{}-{}-{}-{}",
+                std::process::id(),
+                cgroup_inode,
+                control,
+                now_ms
+            ),
+            target_id: target_id.clone(),
+            control: control.to_string(),
+            cgroup_inode,
+            control_inode,
+            original_value,
+            applied_value,
+            applied_at_epoch_ms: now_ms,
+            lease_duration_ms,
+            boot_id: xynoos_linux_control::journal::current_boot_id().unwrap_or_default(),
+            owner_uid: xynoos_linux_control::current_euid(),
+            process_pid: std::process::id(),
+            status: LeasePhase::Applied,
+        };
+
+        ledger.upsert_record(record);
+        ledger
+            .persist(ledger_path)
+            .map_err(|error| format!("Could not persist durable intervention ledger: {error}"))?;
         self.continuous_coordinator.record_intervention_applied(
-            target_id,
+            &target_id,
             control,
             original_value,
             applied_value,
@@ -751,42 +838,7 @@ impl AuraDaemon {
             sample,
             now_ms,
         );
-
-        if let Some(ref ledger_path) = self.config.active_interventions_file {
-            let mut ledger = DurableInterventionLedger::load(ledger_path)
-                .ok()
-                .flatten()
-                .unwrap_or_else(|| {
-                    DurableInterventionLedger::new(
-                        xynoos_linux_control::journal::current_boot_id().unwrap_or_default(),
-                    )
-                });
-
-            let record = DurableInterventionRecord {
-                lease_id: format!(
-                    "{}-{}-{}-{}",
-                    std::process::id(),
-                    cgroup_inode,
-                    control,
-                    now_ms
-                ),
-                target_id: target_id.to_string(),
-                control: control.to_string(),
-                cgroup_inode,
-                control_inode,
-                original_value,
-                applied_value,
-                applied_at_epoch_ms: now_ms,
-                lease_duration_ms,
-                boot_id: xynoos_linux_control::journal::current_boot_id().unwrap_or_default(),
-                owner_uid: xynoos_linux_control::current_euid(),
-                process_pid: std::process::id(),
-                status: LeasePhase::Applied,
-            };
-
-            ledger.upsert_record(record);
-            let _ = ledger.persist(ledger_path);
-        }
+        Ok(())
     }
 
     /// Menghitung batas penyesuaian kernel yang sadar-beban (*workload-aware*) berdasarkan
@@ -1021,127 +1073,173 @@ impl AuraDaemon {
                                     self.record_failure(msg);
                                 }
                                 Ok(()) => {
-                                    if let Ok(orig) = b.read_control(action) {
-                                        // Refuse to weaken pre-existing administrator limits or protections
-                                        let weakens_admin = match action {
-                                            Action::MemoryHigh { bytes }
-                                            | Action::MemoryMax { bytes } => {
-                                                orig != u64::MAX && bytes > orig
-                                            }
-                                            Action::MemoryLow { bytes } => orig > 0 && bytes < orig,
-                                        };
-                                        if weakens_admin {
+                                    let authorization_time_ms = std::time::SystemTime::now()
+                                        .duration_since(std::time::UNIX_EPOCH)
+                                        .map(|d| d.as_millis() as u64)
+                                        .unwrap_or(0);
+                                    let authorization_sample =
+                                        self.telemetry_scheduler.collect_sample(None);
+                                    let authorization = authorize_runtime_intervention(
+                                        &self.config,
+                                        &mut self.continuous_coordinator,
+                                        &self.runtime_auth,
+                                        action,
+                                        &authorization_sample,
+                                        authorization_time_ms,
+                                    );
+
+                                    match authorization {
+                                        Err(rejection) => {
                                             let msg = format!(
-                                                "Declined kernel intervention: action {:?} would weaken pre-existing administrator configuration ({orig})",
-                                                action
+                                                "Runtime authorization declined kernel intervention: {rejection}"
                                             );
                                             self.record_failure(msg);
-                                        } else {
-                                            let wrote_journal = if let Some(journal_path) =
-                                                &self.config.journal_file
-                                            {
-                                                let journal = TransactionJournal {
-                                                    schema_version:
-                                                        TransactionJournal::CURRENT_SCHEMA_VERSION,
-                                                    lease_id: format!(
-                                                        "{}-{}-{}",
-                                                        std::process::id(),
-                                                        id.inode,
-                                                        action.control_filename()
-                                                    ),
-                                                    timestamp_epoch_secs:
-                                                        std::time::SystemTime::now()
-                                                            .duration_since(std::time::UNIX_EPOCH)
-                                                            .map(|d| d.as_secs())
-                                                            .unwrap_or(0),
-                                                    boot_id: current_boot_id(),
-                                                    owner_uid: xynoos_linux_control::current_euid(),
-                                                    process_pid: std::process::id(),
-                                                    process_start_ticks: process_start_ticks(
-                                                        std::process::id(),
-                                                    ),
-                                                    authorized_root: None,
-                                                    identity: id,
-                                                    action,
-                                                    original_value: orig,
-                                                    requested_value: action.bytes(),
-                                                    status: JournalStatus::Pending,
-                                                    integrity_crc: 0,
-                                                };
-                                                journal.persist(journal_path).is_ok()
-                                            } else {
-                                                false
-                                            };
-
-                                            let report = transaction::run(b, snap, action, true);
-                                            match report.outcome {
-                                                Outcome::Restored => {
-                                                    let dir = match action {
-                                                        Action::MemoryLow { .. } => 1,
-                                                        Action::MemoryHigh { .. } => -1,
-                                                        Action::MemoryMax { .. } => -1,
+                                            step_had_error = true;
+                                        }
+                                        Ok(_target_id) => {
+                                            match b.read_control(action) {
+                                                Err(error) => {
+                                                    self.record_failure(format!(
+                                                    "Could not read cgroup control before transaction: {error}"
+                                                ));
+                                                    step_had_error = true;
+                                                }
+                                                Ok(orig) => {
+                                                    // Refuse to weaken pre-existing administrator limits or protections.
+                                                    let weakens_admin = match action {
+                                                        Action::MemoryHigh { bytes }
+                                                        | Action::MemoryMax { bytes } => {
+                                                            orig != u64::MAX && bytes > orig
+                                                        }
+                                                        Action::MemoryLow { bytes } => {
+                                                            orig > 0 && bytes < orig
+                                                        }
                                                     };
-                                                    self.safety_guard.record_success(dir);
-                                                    let now_ms = std::time::SystemTime::now()
-                                                        .duration_since(std::time::UNIX_EPOCH)
-                                                        .map(|d| d.as_millis() as u64)
-                                                        .unwrap_or(0);
-                                                    let sample = self
-                                                        .telemetry_scheduler
-                                                        .collect_sample(None);
-                                                    self.record_and_persist_intervention(
-                                                        "workload_cgroup",
-                                                        action.control_filename(),
-                                                        id.inode,
-                                                        id.control_inode,
-                                                        orig,
-                                                        action.bytes(),
-                                                        120_000,
-                                                        &sample,
-                                                        now_ms,
+                                                    if weakens_admin {
+                                                        let msg = format!(
+                                                        "Declined kernel intervention: action {:?} would weaken pre-existing administrator configuration ({orig})",
+                                                        action
                                                     );
-                                                    if wrote_journal {
-                                                        if let Some(journal_path) =
-                                                            &self.config.journal_file
-                                                        {
-                                                            let _ = TransactionJournal::cleanup(
-                                                                journal_path,
+                                                        self.record_failure(msg);
+                                                    } else {
+                                                        let wrote_journal = self
+                                                        .config
+                                                        .journal_file
+                                                        .as_ref()
+                                                        .is_some_and(|journal_path| {
+                                                            let journal = TransactionJournal {
+                                                                schema_version: TransactionJournal::CURRENT_SCHEMA_VERSION,
+                                                                lease_id: format!(
+                                                                    "{}-{}-{}",
+                                                                    std::process::id(),
+                                                                    id.inode,
+                                                                    action.control_filename()
+                                                                ),
+                                                                timestamp_epoch_secs: std::time::SystemTime::now()
+                                                                    .duration_since(std::time::UNIX_EPOCH)
+                                                                    .map(|d| d.as_secs())
+                                                                    .unwrap_or(0),
+                                                                boot_id: current_boot_id(),
+                                                                owner_uid: xynoos_linux_control::current_euid(),
+                                                                process_pid: std::process::id(),
+                                                                process_start_ticks: process_start_ticks(std::process::id()),
+                                                                authorized_root: None,
+                                                                identity: id,
+                                                                action,
+                                                                original_value: orig,
+                                                                requested_value: action.bytes(),
+                                                                status: JournalStatus::Pending,
+                                                                integrity_crc: 0,
+                                                            };
+                                                            !journal_path.exists()
+                                                                && journal.persist(journal_path).is_ok()
+                                                        });
+
+                                                        if !wrote_journal {
+                                                            self.record_failure(
+                                                            "Kernel intervention declined: durable recovery journal could not be persisted".into(),
+                                                        );
+                                                            step_had_error = true;
+                                                        } else {
+                                                            let report = transaction::run(
+                                                                b, snap, action, true,
                                                             );
+                                                            match report.outcome {
+                                                                Outcome::Restored => {
+                                                                    let dir = match action {
+                                                                        Action::MemoryLow {
+                                                                            ..
+                                                                        } => 1,
+                                                                        Action::MemoryHigh {
+                                                                            ..
+                                                                        }
+                                                                        | Action::MemoryMax {
+                                                                            ..
+                                                                        } => -1,
+                                                                    };
+                                                                    self.safety_guard
+                                                                        .record_success(dir);
+                                                                    let completed_at_ms =
+                                                                        std::time::SystemTime::now(
+                                                                        )
+                                                                        .duration_since(
+                                                                            std::time::UNIX_EPOCH,
+                                                                        )
+                                                                        .map(|d| {
+                                                                            d.as_millis() as u64
+                                                                        })
+                                                                        .unwrap_or(
+                                                                            authorization_time_ms,
+                                                                        );
+                                                                    self.continuous_coordinator
+                                                                        .record_intervention_completed(
+                                                                            completed_at_ms,
+                                                                        );
+                                                                    if let Some(journal_path) =
+                                                                        &self.config.journal_file
+                                                                    {
+                                                                        let _ = TransactionJournal::cleanup(journal_path);
+                                                                    }
+                                                                }
+                                                                Outcome::Declined
+                                                                | Outcome::ApplyFailed => {
+                                                                    self.safety_guard
+                                                                        .record_failure(&format!(
+                                                                            "{:?}",
+                                                                            report.outcome
+                                                                        ));
+                                                                    if let Some(journal_path) =
+                                                                        &self.config.journal_file
+                                                                    {
+                                                                        let _ = TransactionJournal::cleanup(journal_path);
+                                                                    }
+                                                                }
+                                                                Outcome::Conflict
+                                                                | Outcome::VerificationFailed => {
+                                                                    let msg = format!(
+                                                                    "Kernel transaction ended with {:?}: {:?}",
+                                                                    report.outcome, report.events
+                                                                );
+                                                                    self.safety_guard
+                                                                        .record_failure(&msg);
+                                                                    self.record_failure(msg);
+                                                                    step_had_error = true;
+                                                                }
+                                                                Outcome::RollbackFailed => {
+                                                                    let msg = format!(
+                                                                    "Kernel transaction ended with {:?}: {:?}",
+                                                                    report.outcome, report.events
+                                                                );
+                                                                    self.safety_guard
+                                                                        .record_rollback_failure(
+                                                                            &msg,
+                                                                        );
+                                                                    self.record_failure(msg);
+                                                                    step_had_error = true;
+                                                                }
+                                                            }
                                                         }
                                                     }
-                                                }
-                                                Outcome::Declined | Outcome::ApplyFailed => {
-                                                    self.safety_guard.record_failure(&format!(
-                                                        "{:?}",
-                                                        report.outcome
-                                                    ));
-                                                    if wrote_journal {
-                                                        if let Some(journal_path) =
-                                                            &self.config.journal_file
-                                                        {
-                                                            let _ = TransactionJournal::cleanup(
-                                                                journal_path,
-                                                            );
-                                                        }
-                                                    }
-                                                }
-                                                Outcome::Conflict | Outcome::VerificationFailed => {
-                                                    let msg = format!(
-                                                        "Kernel transaction ended with {:?}: {:?}",
-                                                        report.outcome, report.events
-                                                    );
-                                                    self.safety_guard.record_failure(&msg);
-                                                    self.record_failure(msg);
-                                                    step_had_error = true;
-                                                }
-                                                Outcome::RollbackFailed => {
-                                                    let msg = format!(
-                                                        "Kernel transaction ended with {:?}: {:?}",
-                                                        report.outcome, report.events
-                                                    );
-                                                    self.safety_guard.record_rollback_failure(&msg);
-                                                    self.record_failure(msg);
-                                                    step_had_error = true;
                                                 }
                                             }
                                         }
@@ -1241,30 +1339,70 @@ impl AuraDaemon {
 
     /// Revert all currently active temporary interventions to their baseline original values.
     pub fn revert_all_active_interventions(&mut self) -> usize {
-        let mut count = 0;
-        let items: Vec<_> = std::mem::take(&mut self.continuous_coordinator.active_interventions);
-        for mut record in items {
-            let cg_clean = record.target_id.trim_start_matches('/');
-            if !cg_clean.is_empty() && !cg_clean.contains("..") {
-                let target_path = PathBuf::from("/sys/fs/cgroup")
-                    .join(cg_clean)
-                    .join(&record.control);
-                if target_path.exists() && !target_path.is_symlink() {
-                    let _ = fs::write(&target_path, record.original_value.to_string().as_bytes());
-                }
+        match self.revert_all_active_interventions_at(None) {
+            Ok(count) => count,
+            Err(error) => {
+                self.record_failure(error);
+                0
             }
+        }
+    }
+
+    /// Reconcile the durable ledger before clearing active intervention state.
+    /// `cgroup_root` is exposed for isolated tests; production uses the visible cgroup v2 mount.
+    pub fn revert_all_active_interventions_at(
+        &mut self,
+        cgroup_root: Option<&Path>,
+    ) -> Result<usize, String> {
+        let in_memory_count = self.continuous_coordinator.active_interventions.len();
+        let Some(ledger_path) = self.config.active_interventions_file.as_deref() else {
+            if in_memory_count == 0 {
+                return Ok(0);
+            }
+            return Err(
+                "Active interventions have no durable ledger; refusing unverified rollback".into(),
+            );
+        };
+
+        let ledger_count = match DurableInterventionLedger::load(ledger_path) {
+            Ok(Some(ledger)) => ledger.records.len(),
+            Ok(None) if in_memory_count == 0 => return Ok(0),
+            Ok(None) => {
+                return Err(
+                    "Active interventions have no durable ledger; refusing unverified rollback"
+                        .into(),
+                )
+            }
+            Err(error) => {
+                return Err(format!(
+                    "Could not validate the active intervention ledger: {error}"
+                ))
+            }
+        };
+
+        let report = reconcile_durable_interventions_sysfs(ledger_path, cgroup_root)?;
+        if !matches!(
+            report.outcome,
+            RecoveryOutcome::NoJournal
+                | RecoveryOutcome::AlreadyRestored
+                | RecoveryOutcome::Restored
+        ) {
+            return Err(format!(
+                "Active intervention recovery did not reach a safe state ({:?}): {:?}",
+                report.outcome, report.events
+            ));
+        }
+
+        let items = std::mem::take(&mut self.continuous_coordinator.active_interventions);
+        for mut record in items {
             record.status = crate::continuous_coordinator::InterventionStatus::Reverted;
             record.message = "Intervention safely reverted to baseline".into();
             self.continuous_coordinator.history.push_back(record);
-            count += 1;
-        }
-        if let Some(ref ledger_path) = self.config.active_interventions_file {
-            let _ = DurableInterventionLedger::cleanup(ledger_path);
         }
         while self.continuous_coordinator.history.len() > 32 {
             self.continuous_coordinator.history.pop_front();
         }
-        count
+        Ok(ledger_count.max(in_memory_count))
     }
 
     /// Menjalankan loop daemon terikat sampai sinyal stop diterima menggunakan telemetri multi-sumber PressureIQ nyata.
@@ -1273,21 +1411,55 @@ impl AuraDaemon {
         stop_signal: Arc<AtomicBool>,
         max_cycles: Option<u64>,
     ) -> Result<DaemonDiagnostics, String> {
-        // Reconcile any orphaned active interventions from prior ungraceful crash (SIGKILL/power loss)
-        let _ = self.reconcile_startup_crash_recovery(None);
-
         let mut workload_backend: Option<xynoos_linux_control::transaction::WorkloadCgroup> = None;
-        if let Some(ref cg_path) = self.config.cgroup_target {
-            if self.config.mode == DaemonMode::Transactional {
+        let transaction_journal_exists = self
+            .config
+            .journal_file
+            .as_deref()
+            .is_some_and(Path::exists);
+        if self.config.mode == DaemonMode::Transactional || transaction_journal_exists {
+            if let Some(ref cg_path) = self.config.cgroup_target {
                 match xynoos_linux_control::transaction::WorkloadCgroup::open(cg_path, true) {
                     Ok(bg) => workload_backend = Some(bg),
                     Err(err) => {
+                        if transaction_journal_exists {
+                            return Err(format!(
+                                "Cannot verify the configured cgroup target for pending journal recovery: {err}"
+                            ));
+                        }
                         self.record_failure(format!(
                             "Failed to open workload cgroup backend: {err}"
                         ));
                     }
                 }
+            } else if transaction_journal_exists {
+                return Err(
+                    "Pending transaction journal exists but no cgroup target is configured; preserving journal and refusing startup".into(),
+                );
             }
+        }
+
+        // A pending one-shot transaction journal is reconciled before any new cycle.
+        if transaction_journal_exists {
+            let backend = workload_backend.as_mut().ok_or_else(|| {
+                "Pending transaction journal exists but its target backend is unavailable"
+                    .to_string()
+            })?;
+            self.reconcile_crash_recovery(backend)?;
+        }
+
+        // Reconcile any orphaned sustained interventions from a prior crash.
+        let recovery = self.reconcile_startup_crash_recovery(None)?;
+        if !matches!(
+            recovery.outcome,
+            RecoveryOutcome::NoJournal
+                | RecoveryOutcome::AlreadyRestored
+                | RecoveryOutcome::Restored
+        ) {
+            return Err(format!(
+                "Startup recovery did not reach a safe state ({:?}): {:?}",
+                recovery.outcome, recovery.events
+            ));
         }
 
         let mut executed = 0u64;
@@ -1310,43 +1482,41 @@ impl AuraDaemon {
                 .map(|d| d.as_millis() as u64)
                 .unwrap_or(0);
 
-            // Dynamically verify and reload authorization contract
+            // Dynamically reload authorization. A read/parse failure revokes the in-memory
+            // contract so a stale grant can never survive an unreadable replacement file.
             if let Some(ref auth_p) = self.config.auth_file {
-                if let Ok(loaded_auth) =
-                    xynoos_linux_control::config::RuntimeAuthorizationContract::load_from(auth_p)
+                match xynoos_linux_control::config::RuntimeAuthorizationContract::load_from(auth_p)
                 {
-                    if (loaded_auth.is_revoked || now_ms > loaded_auth.expires_at_unix_ms)
-                        && !self.runtime_auth.is_revoked
-                    {
-                        self.revert_all_active_interventions();
+                    Ok(loaded_auth) => {
+                        if (loaded_auth.is_revoked || now_ms >= loaded_auth.expires_at_unix_ms)
+                            && !self.runtime_auth.is_revoked
+                        {
+                            self.runtime_auth = loaded_auth.clone();
+                            self.revert_all_active_interventions_at(None)?;
+                        }
+                        self.runtime_auth = loaded_auth;
                     }
-                    self.runtime_auth = loaded_auth;
+                    Err(error) => {
+                        self.runtime_auth
+                            .revoke("Authorization contract could not be read or validated");
+                        if !self.continuous_coordinator.active_interventions.is_empty() {
+                            self.revert_all_active_interventions_at(None)?;
+                        }
+                        self.record_failure(format!(
+                            "Runtime authorization reload failed; authorization revoked fail-closed: {error}"
+                        ));
+                    }
                 }
             }
 
             let reverted = self
                 .continuous_coordinator
                 .evaluate_closed_loop(&sample, now_ms);
-            for rec in reverted {
-                let cg_clean = rec.target_id.trim_start_matches('/');
-                if !cg_clean.is_empty() && !cg_clean.contains("..") {
-                    let target_path = PathBuf::from("/sys/fs/cgroup")
-                        .join(cg_clean)
-                        .join(&rec.control);
-                    if target_path.exists() && !target_path.is_symlink() {
-                        let _ = fs::write(&target_path, rec.original_value.to_string().as_bytes());
-                    }
-                }
-                if let Some(ref ledger_path) = self.config.active_interventions_file {
-                    if let Ok(Some(mut ledger)) = DurableInterventionLedger::load(ledger_path) {
-                        ledger.remove_record(&rec.target_id, &rec.control);
-                        if ledger.records.is_empty() {
-                            let _ = DurableInterventionLedger::cleanup(ledger_path);
-                        } else {
-                            let _ = ledger.persist(ledger_path);
-                        }
-                    }
-                }
+            if !reverted.is_empty() {
+                self.continuous_coordinator
+                    .active_interventions
+                    .extend(reverted);
+                self.revert_all_active_interventions_at(None)?;
             }
 
             let sys_snap = xynoos_pressureiq::system::collect_system();
@@ -1443,7 +1613,7 @@ impl AuraDaemon {
         }
 
         // On shutdown: safely release all active temporary interventions
-        self.revert_all_active_interventions();
+        self.revert_all_active_interventions_at(None)?;
         self.continuous_coordinator.state =
             crate::continuous_coordinator::CoordinatorState::ShuttingDown;
 
@@ -1888,5 +2058,95 @@ mod tests {
             daemon.coordinator.default_protection_bytes,
             32 * 1024 * 1024
         );
+    }
+
+    #[test]
+    fn runtime_mutation_gate_requires_an_exact_live_grant() {
+        let target = PathBuf::from("/sys/fs/cgroup/xynoos-test.scope");
+        let mut daemon = AuraDaemon::new(DaemonConfig {
+            mode: DaemonMode::Transactional,
+            cgroup_target: Some(target.clone()),
+            ..Default::default()
+        })
+        .unwrap();
+        let action = Action::MemoryLow { bytes: 4096 };
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64;
+        // Authorization must be tested independently of whichever pressure the
+        // hosted runner happens to report while the test suite is compiling.
+        let sample = crate::telemetry_scheduler::TelemetrySample {
+            schema_version: crate::telemetry_scheduler::TELEMETRY_SAMPLE_SCHEMA_VERSION,
+            timestamp_epoch_ms: now_ms,
+            elapsed_interval_ms: 1000,
+            mem_total_bytes: Some(4 * 1024 * 1024 * 1024),
+            mem_available_bytes: Some(3 * 1024 * 1024 * 1024),
+            mem_available_pct: Some(75.0),
+            swap_total_bytes: Some(2 * 1024 * 1024 * 1024),
+            swap_free_bytes: Some(2 * 1024 * 1024 * 1024),
+            swap_in_delta: 0,
+            swap_out_delta: 0,
+            pgmajfault_delta: 0,
+            psi_memory_some_avg10: Some(0.0),
+            psi_memory_full_avg10: Some(0.0),
+            psi_cpu_some_avg10: Some(0.0),
+            psi_io_some_avg10: Some(0.0),
+            psi_io_full_avg10: Some(0.0),
+            cpu_utilization_pct: Some(5.0),
+            cpu_throttle_delta: 0,
+            load_one: Some(0.1),
+            max_cpu_temp_c: Some(45.0),
+            ac_online: Some(true),
+            battery_capacity_pct: Some(100),
+            gpu_active: false,
+            gpu_freq_mhz: None,
+            cgroup_memory_current_bytes: None,
+            cgroup_memory_events_oom_delta: 0,
+            cgroup_memory_events_high_delta: 0,
+            evaluated_tier: crate::telemetry_scheduler::PollingTier::LowActivityIdle,
+        };
+
+        assert!(authorize_runtime_intervention(
+            &daemon.config,
+            &mut daemon.continuous_coordinator,
+            &xynoos_linux_control::config::RuntimeAuthorizationContract::default(),
+            action,
+            &sample,
+            now_ms,
+        )
+        .is_err());
+
+        let authorization = xynoos_linux_control::config::RuntimeAuthorizationContract::new(
+            "test-owner",
+            "plan-sha256:test",
+            now_ms,
+            60_000,
+        )
+        .with_exact_target_identity("xynoos-test.scope")
+        .unwrap();
+        assert_eq!(
+            authorize_runtime_intervention(
+                &daemon.config,
+                &mut daemon.continuous_coordinator,
+                &authorization,
+                action,
+                &sample,
+                now_ms + 20_000,
+            )
+            .unwrap(),
+            "xynoos-test.scope"
+        );
+
+        daemon.config.cgroup_target = Some(PathBuf::from("/sys/fs/cgroup/other.scope"));
+        assert!(authorize_runtime_intervention(
+            &daemon.config,
+            &mut daemon.continuous_coordinator,
+            &authorization,
+            action,
+            &sample,
+            now_ms + 40_000,
+        )
+        .is_err());
     }
 }

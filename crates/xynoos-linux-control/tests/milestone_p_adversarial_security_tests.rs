@@ -196,7 +196,9 @@ fn test_expired_authorization_contract_rejected() {
     assert_eq!(res.unwrap_err(), "Authorization token has expired");
 
     // Runtime contract expiration
-    let runtime_auth = RuntimeAuthorizationContract::new("operator", "fp", now, 5_000);
+    let runtime_auth = RuntimeAuthorizationContract::new("operator", "fp", now, 5_000)
+        .with_exact_target_identity("user.slice/user-1000.slice")
+        .unwrap();
     assert!(runtime_auth
         .can_intervene("cpu.weight", "user.slice/user-1000.slice", 60, now + 5001)
         .is_err());
@@ -206,7 +208,9 @@ fn test_expired_authorization_contract_rejected() {
 #[test]
 fn test_revoked_contract_halts_interventions() {
     let now = 400_000u64;
-    let mut runtime_auth = RuntimeAuthorizationContract::new("operator", "fp", now, 60_000);
+    let mut runtime_auth = RuntimeAuthorizationContract::new("operator", "fp", now, 60_000)
+        .with_exact_target_identity("user.slice/user-1000.slice")
+        .unwrap();
     assert!(runtime_auth
         .can_intervene("cpu.weight", "user.slice/user-1000.slice", 60, now + 1000)
         .is_ok());
@@ -222,11 +226,15 @@ fn test_revoked_contract_halts_interventions() {
 
 // 5. Wildcard scope escape defense
 #[test]
-fn test_wildcard_scope_escape_defense() {
+fn test_runtime_authorization_requires_exact_scope() {
     let now = 500_000u64;
-    let auth = RuntimeAuthorizationContract::new("operator", "fp", now, 60_000);
+    let auth = RuntimeAuthorizationContract::new("operator", "fp", now, 60_000)
+        .with_exact_target_identity("user.slice/user-1000.slice")
+        .unwrap();
+    assert!(auth.has_exact_target_binding());
+    assert!(!RuntimeAuthorizationContract::default().has_exact_target_binding());
 
-    // Even with default wildcard "*", path traversal and root escapes must be rejected
+    // Root escapes and malformed identities must be rejected.
     assert!(!auth.is_target_allowed(""));
     assert!(!auth.is_target_allowed("/"));
     assert!(!auth.is_target_allowed("/sys/fs/cgroup"));
@@ -235,9 +243,20 @@ fn test_wildcard_scope_escape_defense() {
     assert!(!auth.is_target_allowed("user.slice//double-slash"));
     assert!(!auth.is_target_allowed("user.slice/null\0byte"));
 
-    // Valid targets
+    // Only the exact explicitly bound target is allowed; sibling/system targets are denied.
     assert!(auth.is_target_allowed("user.slice/user-1000.slice"));
-    assert!(auth.is_target_allowed("system.slice/xynoos.service"));
+    assert!(!auth.is_target_allowed("user.slice/user-1001.slice"));
+    assert!(!auth.is_target_allowed("system.slice/xynoos.service"));
+    assert!(!auth.is_target_allowed("*"));
+
+    let mut multi_target = auth.clone();
+    multi_target
+        .allowed_target_identities
+        .push("user.slice/user-1001.slice".into());
+    assert!(!multi_target.has_exact_target_binding());
+    assert!(multi_target
+        .can_intervene("memory.low", "user.slice/user-1000.slice", 60, now + 1)
+        .is_err());
 }
 
 // 6. Symlink attack defense on state files
@@ -563,7 +582,7 @@ fn test_unsupported_kernel_interface_fails_closed() {
 #[test]
 fn test_daemon_active_intervention_reversal_on_revocation() {
     let mut coordinator = xynoos_linux_control::config::RuntimeAuthorizationContract::default();
-    assert!(!coordinator.is_revoked);
+    assert!(coordinator.is_revoked);
 
     coordinator.revoke("Emergency shutdown");
     assert!(coordinator.is_revoked);

@@ -27,6 +27,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - name: Prepare qualification artifact directory
+        run: mkdir -p qualification-results
       - name: Build Release Binaries
         run: cargo build --release -p xynoos-cli -p xynoos-bench --locked
       - name: Probe ZRAM / Swap & Runner Environment
@@ -38,11 +40,8 @@ jobs:
           cat /proc/swaps || true
           ls -la /proc/pressure || true
           which gcc google-chrome chromium firefox || true
-          if sudo modprobe zram num_devices=1 2>/dev/null; then
-            echo "ZRAM_MODULE_AVAILABLE=true"
-          else
-            echo "ZRAM_MODULE_AVAILABLE=false (not loadable on hosted runner kernel)"
-          fi
+      - name: Establish active disposable-runner zram baseline
+        run: scripts/prepare_ci_zram.sh
       - name: Execute Controlled Paired Trials in Delegated Cgroup v2
         env:
           TRIALS: ${{ inputs.trials || '5' }}
@@ -54,15 +53,31 @@ jobs:
             REL=$(awk -F: "\$1 == \"0\" {print \$3}" /proc/self/cgroup | head -n1)
             PARENT="/sys/fs/cgroup${REL}"
             mkdir -p "$PARENT/runner-leaf" "$PARENT/lab-parent"
-            for p in $(cat "$PARENT/cgroup.procs"); do echo "$p" > "$PARENT/runner-leaf/cgroup.procs" 2>/dev/null || true; done
-            echo "+memory +cpu" > "$PARENT/cgroup.subtree_control" 2>/dev/null || echo "+memory" > "$PARENT/cgroup.subtree_control"
-            echo "+memory +cpu" > "$PARENT/lab-parent/cgroup.subtree_control" 2>/dev/null || echo "+memory" > "$PARENT/lab-parent/cgroup.subtree_control"
+            mapfile -t pids < "$PARENT/cgroup.procs"
+            for p in "${pids[@]}"; do
+              if test -d "/proc/$p"; then echo "$p" > "$PARENT/runner-leaf/cgroup.procs"; fi
+            done
+            test -z "$(<"$PARENT/cgroup.procs")"
+            echo "+memory +cpu" > "$PARENT/cgroup.subtree_control"
+            grep -qw memory "$PARENT/cgroup.subtree_control"
+            grep -qw cpu "$PARENT/cgroup.subtree_control"
+            echo "+memory +cpu" > "$PARENT/lab-parent/cgroup.subtree_control"
+            grep -qw memory "$PARENT/lab-parent/cgroup.controllers"
+            grep -qw cpu "$PARENT/lab-parent/cgroup.controllers"
+            grep -qw memory "$PARENT/lab-parent/cgroup.subtree_control"
+            grep -qw cpu "$PARENT/lab-parent/cgroup.subtree_control"
+            test -r "$PARENT/lab-parent/memory.pressure"
             python3 scripts/benchmark_lab.py \
               --cgroup-parent "$PARENT/lab-parent" \
               --xynoos-bin target/release/xynoos \
               --out-dir qualification-results \
-              --trials "${TRIALS:-5}"
+              --trials "${TRIALS:-5}" \
+              --profiles profile_b_4cpu_384mib_workload_cgroup
           '
+      - name: Validate workload trial identity and safe lease restoration
+        env:
+          TRIALS: ${{ inputs.trials || '5' }}
+        run: python3 scripts/validate_benchmark_lab.py qualification-results --expected-trials "${TRIALS:-5}"
       - name: Run Candidate F (HyperMemory Application-Owned Storage Benchmark)
         run: |
           target/release/xynoos-bench hypermemory-app-bench 5 | tee qualification-results/candidate_f_app.csv
@@ -72,3 +87,5 @@ jobs:
           name: milestone-h-qualification-results
           path: qualification-results/
           retention-days: 14
+          if-no-files-found: warn
+        if: always()

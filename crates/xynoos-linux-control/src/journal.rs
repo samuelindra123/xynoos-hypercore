@@ -788,23 +788,36 @@ pub fn reconcile_durable_interventions_sysfs(
     let mut had_conflict = false;
     let mut had_invalidated = false;
     let mut had_success = false;
+    let mut had_recovery_failure = false;
 
     let records_to_reconcile = ledger.records.clone();
     let mut remaining_records = Vec::new();
 
     for mut record in records_to_reconcile {
-        let clean_target = record.target_id.trim_start_matches('/');
-        if clean_target.is_empty()
-            || clean_target.contains("..")
-            || record.control.contains("..")
-            || record.control.contains('/')
-        {
+        let clean_target = match crate::config::fs_safety::validate_cgroup_path(&record.target_id) {
+            Ok(target) => target,
+            Err(_) => {
+                record.status = LeasePhase::Invalidated;
+                had_invalidated = true;
+                report.events.push(format!(
+                    "invalid cgroup target in record: {}/{}",
+                    record.target_id, record.control
+                ));
+                remaining_records.push(record);
+                continue;
+            }
+        };
+        if !matches!(
+            record.control.as_str(),
+            "memory.low" | "memory.high" | "memory.max" | "cpu.weight" | "io.weight"
+        ) {
             record.status = LeasePhase::Invalidated;
             had_invalidated = true;
             report.events.push(format!(
-                "invalid target or control path in record: {}/{}",
+                "unsupported control in record: {}/{}",
                 record.target_id, record.control
             ));
+            remaining_records.push(record);
             continue;
         }
 
@@ -823,6 +836,7 @@ pub fn reconcile_durable_interventions_sysfs(
                 "target cgroup or control file missing or symlink for {}/{}",
                 record.target_id, record.control
             ));
+            remaining_records.push(record);
             continue;
         }
 
@@ -839,6 +853,7 @@ pub fn reconcile_durable_interventions_sysfs(
                             "cgroup inode mismatch for {} (recorded: {}, actual: {}); target recreated",
                             record.target_id, record.cgroup_inode, dir_meta.ino()
                         ));
+                        remaining_records.push(record);
                         continue;
                     }
                 }
@@ -852,6 +867,7 @@ pub fn reconcile_durable_interventions_sysfs(
                             "control inode mismatch for {}/{} (recorded: {}, actual: {}); control recreated",
                             record.target_id, record.control, record.control_inode, file_meta.ino()
                         ));
+                        remaining_records.push(record);
                         continue;
                     }
                 }
@@ -866,6 +882,7 @@ pub fn reconcile_durable_interventions_sysfs(
                     "failed to read control {}: {e}",
                     control_path.display()
                 ));
+                had_recovery_failure = true;
                 remaining_records.push(record);
                 continue;
             }
@@ -881,6 +898,7 @@ pub fn reconcile_durable_interventions_sysfs(
                         "failed to parse control value from {}: {e}",
                         control_path.display()
                     ));
+                    had_recovery_failure = true;
                     remaining_records.push(record);
                     continue;
                 }
@@ -923,6 +941,7 @@ pub fn reconcile_durable_interventions_sysfs(
                 "failed to write baseline to {}: {e}",
                 control_path.display()
             ));
+            had_recovery_failure = true;
             remaining_records.push(record);
             continue;
         }
@@ -957,15 +976,20 @@ pub fn reconcile_durable_interventions_sysfs(
     ledger.records = remaining_records;
 
     if ledger.records.is_empty() {
-        let _ = DurableInterventionLedger::cleanup(ledger_path);
+        DurableInterventionLedger::cleanup(ledger_path)
+            .map_err(|e| format!("failed to remove restored intervention ledger: {e}"))?;
     } else {
-        let _ = ledger.persist(ledger_path);
+        ledger
+            .persist(ledger_path)
+            .map_err(|e| format!("failed to preserve unresolved intervention ledger: {e}"))?;
     }
 
     if had_conflict {
         report.outcome = RecoveryOutcome::Conflict;
-    } else if had_invalidated && !had_success {
+    } else if had_invalidated {
         report.outcome = RecoveryOutcome::Invalidated;
+    } else if had_recovery_failure {
+        report.outcome = RecoveryOutcome::RecoveryFailed;
     } else if had_success {
         report.outcome = RecoveryOutcome::Restored;
     } else {

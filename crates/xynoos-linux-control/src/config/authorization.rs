@@ -122,28 +122,21 @@ impl Default for RuntimeAuthorizationContract {
     fn default() -> Self {
         Self {
             schema_version: RUNTIME_AUTH_SCHEMA_VERSION,
-            authorized_by: "system".into(),
-            allowed_scopes: vec![
-                AuthorizationScope::MemoryOptimization,
-                AuthorizationScope::CpuOptimization,
-            ],
-            allowed_target_types: vec!["cgroup_v2".into()],
-            allowed_target_identities: vec!["*".into()],
-            allowed_controls: vec![
-                "cpu.weight".into(),
-                "memory.low".into(),
-                "memory.high".into(),
-            ],
-            max_cpu_weight: 10000,
-            min_cpu_weight: 10,
-            max_memory_headroom_bytes: 512 * 1024 * 1024,
-            max_intervention_duration_secs: 120,
-            max_interventions_per_minute: 6,
-            is_revoked: false,
-            revocation_reason: None,
+            authorized_by: String::new(),
+            allowed_scopes: Vec::new(),
+            allowed_target_types: Vec::new(),
+            allowed_target_identities: Vec::new(),
+            allowed_controls: Vec::new(),
+            max_cpu_weight: 0,
+            min_cpu_weight: 0,
+            max_memory_headroom_bytes: 0,
+            max_intervention_duration_secs: 0,
+            max_interventions_per_minute: 0,
+            is_revoked: true,
+            revocation_reason: Some("No runtime authorization has been configured".into()),
             plan_fingerprint: String::new(),
             created_at_unix_ms: 0,
-            expires_at_unix_ms: u64::MAX,
+            expires_at_unix_ms: 0,
         }
     }
 }
@@ -169,7 +162,7 @@ impl RuntimeAuthorizationContract {
                 AuthorizationScope::CpuOptimization,
             ],
             allowed_target_types: vec!["cgroup_v2".into()],
-            allowed_target_identities: vec!["*".into()],
+            allowed_target_identities: Vec::new(),
             allowed_controls: vec![
                 "cpu.weight".into(),
                 "memory.low".into(),
@@ -186,6 +179,23 @@ impl RuntimeAuthorizationContract {
             created_at_unix_ms: now_ms,
             expires_at_unix_ms: expires_at,
         }
+    }
+
+    /// Bind this contract to one validated cgroup identity. Wildcards and prefix grants are
+    /// intentionally unavailable for runtime kernel mutation.
+    pub fn with_exact_target_identity(
+        mut self,
+        target_identity: impl Into<String>,
+    ) -> Result<Self, &'static str> {
+        let validated = validate_cgroup_path(&target_identity.into())?;
+        self.allowed_target_identities = vec![validated];
+        Ok(self)
+    }
+
+    /// True only when the contract carries one valid, concrete cgroup identity.
+    pub fn has_exact_target_binding(&self) -> bool {
+        self.allowed_target_identities.len() == 1
+            && validate_cgroup_path(&self.allowed_target_identities[0]).is_ok()
     }
 
     /// Check if a specific control is allowed by this authorization.
@@ -206,30 +216,9 @@ impl RuntimeAuthorizationContract {
             Err(_) => return false,
         };
 
-        self.allowed_target_identities.iter().any(|pattern| {
-            if pattern == "*" || pattern == "/sys/fs/cgroup/*" {
-                // Permitted for any non-root valid cgroup target
-                true
-            } else if let Some(prefix) = pattern.strip_suffix("/*") {
-                let clean_prefix = prefix
-                    .strip_prefix("/sys/fs/cgroup/")
-                    .unwrap_or(prefix)
-                    .trim_matches('/');
-                validated_target.starts_with(clean_prefix)
-                    && validated_target.len() > clean_prefix.len()
-            } else if let Some(prefix) = pattern.strip_suffix('*') {
-                let clean_prefix = prefix
-                    .strip_prefix("/sys/fs/cgroup/")
-                    .unwrap_or(prefix)
-                    .trim_matches('/');
-                validated_target.starts_with(clean_prefix)
-            } else {
-                let clean_pattern = pattern
-                    .strip_prefix("/sys/fs/cgroup/")
-                    .unwrap_or(pattern)
-                    .trim_matches('/');
-                clean_pattern == validated_target
-            }
+        self.allowed_target_identities.iter().any(|identity| {
+            validate_cgroup_path(identity)
+                .is_ok_and(|authorized_target| authorized_target == validated_target)
         })
     }
 
@@ -244,14 +233,31 @@ impl RuntimeAuthorizationContract {
         if self.is_revoked {
             return Err("Runtime authorization has been revoked");
         }
+        if self.authorized_by.trim().is_empty() {
+            return Err("Runtime authorization has no author");
+        }
+        if self.plan_fingerprint.trim().is_empty() {
+            return Err("Runtime authorization has no plan fingerprint");
+        }
         if now_ms < self.created_at_unix_ms {
             return Err("Runtime authorization contract creation timestamp is in the future");
         }
-        if now_ms > self.expires_at_unix_ms {
+        if now_ms >= self.expires_at_unix_ms {
             return Err("Runtime authorization contract has expired");
         }
         if !self.allowed_target_types.iter().any(|t| t == "cgroup_v2") {
             return Err("Cgroup v2 target type is not permitted in authorized scopes");
+        }
+        if !self.has_exact_target_binding() {
+            return Err("Runtime authorization must bind exactly one cgroup target");
+        }
+        let required_scope = match control {
+            "cpu.weight" => AuthorizationScope::CpuOptimization,
+            "memory.low" | "memory.high" => AuthorizationScope::MemoryOptimization,
+            _ => return Err("Proposed control is not supported by runtime authorization"),
+        };
+        if !self.allowed_scopes.contains(&required_scope) {
+            return Err("Proposed control is outside authorized runtime scope");
         }
         if !self.is_control_allowed(control) {
             return Err("Proposed control is not permitted in authorized scope");
@@ -261,6 +267,9 @@ impl RuntimeAuthorizationContract {
         }
         if requested_duration_secs > self.max_intervention_duration_secs {
             return Err("Intervention duration exceeds maximum permitted authorization lease");
+        }
+        if self.max_interventions_per_minute == 0 {
+            return Err("Runtime authorization permits no interventions");
         }
         Ok(())
     }

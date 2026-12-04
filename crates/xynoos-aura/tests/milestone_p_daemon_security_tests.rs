@@ -51,7 +51,7 @@ fn test_daemon_pid_lock_symlink_attack_rejected() {
 }
 
 #[test]
-fn test_daemon_reverts_active_interventions_on_shutdown() {
+fn test_daemon_refuses_to_clear_unledgered_interventions_on_shutdown() {
     let config = DaemonConfig {
         mode: DaemonMode::ObserveOnly,
         interval_ms: 100,
@@ -86,18 +86,14 @@ fn test_daemon_reverts_active_interventions_on_shutdown() {
 
     assert_eq!(daemon.continuous_coordinator.active_interventions.len(), 1);
 
-    // Trigger stop signal
+    // No durable ledger means the daemon cannot prove what value it is safe to restore.
     let stop_signal = Arc::new(AtomicBool::new(true));
-    let diag = daemon.run_with_signal(stop_signal, Some(1)).unwrap();
+    assert!(daemon.run_with_signal(stop_signal, Some(1)).is_err());
 
-    // Verify all active interventions were drained and reverted on shutdown
-    assert!(daemon
-        .continuous_coordinator
-        .active_interventions
-        .is_empty());
-    assert_eq!(
+    // Do not report a clean shutdown or discard unresolved in-memory recovery evidence.
+    assert_eq!(daemon.continuous_coordinator.active_interventions.len(), 1);
+    assert_ne!(
         daemon.continuous_coordinator.state,
         xynoos_aura::continuous_coordinator::CoordinatorState::ShuttingDown
     );
-    assert_eq!(diag.active_interventions.len(), 0);
 }

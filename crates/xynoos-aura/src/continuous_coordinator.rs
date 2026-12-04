@@ -211,10 +211,16 @@ impl ContinuousCoordinator {
             message: format!("Applied {control} = {applied_value} (lease: {lease_duration_ms} ms)"),
         };
 
-        self.last_intervention_time_ms = now_ms;
-        self.interventions_this_minute = self.interventions_this_minute.saturating_add(1);
+        self.record_intervention_completed(now_ms);
         self.active_interventions.push(record);
         self.state = CoordinatorState::Intervening;
+    }
+
+    /// Record a bounded kernel transaction that has already restored its baseline.
+    /// This updates cooldown/rate accounting without creating a sustained lease record.
+    pub fn record_intervention_completed(&mut self, now_ms: u64) {
+        self.last_intervention_time_ms = now_ms;
+        self.interventions_this_minute = self.interventions_this_minute.saturating_add(1);
     }
 
     /// Closed-loop evaluation: inspect post-intervention telemetry and determine whether to retain, extend, or revert.
