@@ -191,10 +191,17 @@ def main():
                 control_path = path / "DEBIAN/control"
                 lines = control_path.read_text().splitlines()
                 values = {"Version": new_version, "Depends": new_depends}
-                control_path.write_text("\n".join(
-                    f"{line.split(':')[0]}: {values[line.split(':')[0]]}"
-                    if line.split(":")[0] in values and values[line.split(":")[0]] is not None else line
-                    for line in lines) + "\n")
+                updated = []
+                missing = {key for key, value in values.items() if value is not None}
+                for line in lines:
+                    key, separator, _ = line.partition(":")
+                    if separator and key in values and values[key] is not None:
+                        updated.append(f"{key}: {values[key]}")
+                        missing.discard(key)
+                    else:
+                        updated.append(line)
+                updated.extend(f"{key}: {values[key]}" for key in sorted(missing))
+                control_path.write_text("\n".join(updated) + "\n")
                 output = root / (name + ".deb")
                 command("dpkg-deb", "--root-owner-group", "-b", str(path), str(output))
                 return output
