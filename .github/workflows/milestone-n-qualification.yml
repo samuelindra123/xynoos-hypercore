@@ -1,4 +1,4 @@
-name: Milestone N Remote Continuous Self-Tuning & Performance Qualification
+name: Milestone N Runtime Regression & Cost-Model Checks (No Effectiveness Claim)
 on:
   pull_request:
     branches: [main]
@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   qualification:
-    name: Continuous Daemon, Workload Controller & Empirical Performance Qualification
+    name: Runtime Regression and Model Schema Checks (Not Adaptive Effectiveness)
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -38,60 +38,46 @@ jobs:
       - name: Execute Workspace Test Suite
         run: cargo test --workspace --all-targets --locked
 
-      - name: Empirical Workload Benchmark Laboratory (Configurations A through F)
+      - name: Run Cost-Model Simulation (Configurations A through F)
         run: |
-          echo "=== Milestone N Empirical Benchmark Laboratory Qualification ==="
+          echo "=== Milestone N Cost-Model Simulation; this is not workload evidence ==="
           target/release/xynoos-bench milestone-n-qualification --json > benchmark-laboratory-results.json
-          cat benchmark-laboratory-results.json | jq '.'
-          target/release/xynoos-bench milestone-n-qualification
+          jq '[.[] | {memory_profile, repetitions, provenance: {benchmark_type: .provenance.benchmark_type, is_simulated: .provenance.is_simulated, runtime_source_commit: .provenance.runtime_source_commit, actual_intervention_count: .provenance.actual_intervention_count, kernel_mutation_occurred: .provenance.kernel_mutation_occurred}, overall_verdict}]' benchmark-laboratory-results.json
 
-      - name: Validate Benchmark Acceptance Targets
+      - name: Validate Simulation Provenance Only (No Performance Acceptance)
+        env:
+          EXPECTED_SOURCE_COMMIT: ${{ github.sha }}
         run: |
-          echo "=== Validating Acceptance Targets Across Profiles ==="
+          echo "=== Checking simulation labeling and schema; no effectiveness claim is evaluated ==="
           python3 - << 'EOF'
-          import json, sys
+          import json, os
 
           data = json.load(open('benchmark-laboratory-results.json'))
+          assert isinstance(data, list) and len(data) == 3, "expected three modeled profiles"
+          expected_profiles = {"2gb", "4gb", "8gb"}
+          expected_commit = os.environ["EXPECTED_SOURCE_COMMIT"].lower()
+          seen_profiles = set()
           for profile_rep in data:
-              prof = profile_rep['memory_profile']
-              results = {c['config_id']: c for c in profile_rep['configurations']}
-
-              # 1. Interactive Responsiveness: Config F must improve over A and B
-              lat_a = results['A']['interactive_latency_us']['mean']
-              lat_b = results['B']['interactive_latency_us']['mean']
-              lat_f = results['F']['interactive_latency_us']['mean']
-              improvement_vs_a = (lat_a - lat_f) / lat_a * 100.0
-              improvement_vs_b = (lat_b - lat_f) / lat_b * 100.0
-              print(f"[{prof}] Interactive latency: A={lat_a:.1f}us, B={lat_b:.1f}us, F={lat_f:.1f}us -> Imp vs A: {improvement_vs_a:.1f}%, vs B: {improvement_vs_b:.1f}%")
-              assert improvement_vs_a >= 10.0, f"Interactive latency improvement vs A < 10% in {prof}"
-
-              # 2. Background Compilation: Config F regression must not exceed 10%
-              comp_b = results['B']['background_compilation_ops_s']['mean']
-              comp_f = results['F']['background_compilation_ops_s']['mean']
-              comp_reg = (comp_b - comp_f) / comp_b * 100.0
-              print(f"[{prof}] Background compilation: B={comp_b:.1f} ops/s, F={comp_f:.1f} ops/s -> Regression: {comp_reg:.1f}%")
-              assert comp_reg <= 10.0, f"Background compilation regression > 10% in {prof}"
-
-              # 3. Multitasking: Foreground stall reduction under build contention
-              mt_lat_b = results['B']['multitasking_latency_us']['mean']
-              mt_lat_f = results['F']['multitasking_latency_us']['mean']
-              mt_imp = (mt_lat_b - mt_lat_f) / mt_lat_b * 100.0
-              print(f"[{prof}] Multitasking foreground latency: B={mt_lat_b:.1f}us, F={mt_lat_f:.1f}us -> Imp: {mt_imp:.1f}%")
-              assert mt_imp >= 10.0, f"Multitasking improvement < 10% in {prof}"
-
-              # 4. Resource Overhead: Idle RSS < 10 MiB, CPU < 0.5%
-              for cfg in ['C', 'D', 'F']:
-                  rss_kib = results[cfg]['daemon_idle_rss_kib']
-                  cpu_pct = results[cfg]['daemon_idle_cpu_pct']
-                  assert rss_kib < 10240.0, f"Daemon RSS exceeds 10 MiB: {rss_kib} KiB"
-                  assert cpu_pct < 0.5, f"Daemon CPU exceeds 0.5%: {cpu_pct}%"
-
-              # 5. Zero OOM events and zero uncontrolled oscillations
-              for c in profile_rep['configurations']:
-                  assert c['oom_events'] == 0
-                  assert c['oscillation_events'] == 0
-
-          print("ALL MILESTONE N BENCHMARK ACCEPTANCE TARGETS PASSED!")
+              profile = profile_rep["memory_profile"]
+              assert profile in expected_profiles and profile not in seen_profiles, f"unexpected or duplicate profile: {profile}"
+              seen_profiles.add(profile)
+              assert profile_rep["schema_version"] == 1
+              assert profile_rep["repetitions"] == 5
+              provenance = profile_rep["provenance"]
+              assert provenance["benchmark_type"] == "cost_model_simulation"
+              assert provenance["is_simulated"] is True
+              assert provenance["measurement_method"] == "simulated_cost_model_with_jitter"
+              assert provenance["actual_workload_executable"] is None
+              assert provenance["workload_source_identity"] is None
+              assert provenance["runtime_source_commit"] == expected_commit
+              assert provenance["trial_count"] == profile_rep["repetitions"]
+              assert provenance["actual_intervention_count"] == 0
+              assert provenance["kernel_mutation_occurred"] is False
+              config_ids = {config["config_id"] for config in profile_rep["configurations"]}
+              assert config_ids == {"A", "B", "C", "D", "E", "F"}
+              print(f"{profile}: provenance/schema valid; simulation only, no measured performance claim")
+          assert seen_profiles == expected_profiles
+          print("PASS: cost-model output remains explicitly classified as simulation only.")
           EOF
 
       - name: Extended Daemon Soak Test (200 Cycles)
