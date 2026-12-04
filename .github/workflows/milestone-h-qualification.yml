@@ -30,6 +30,8 @@ jobs:
       - name: Prepare qualification artifact directory
         run: mkdir -p qualification-results
       - name: Build Release Binaries
+        env:
+          XYNOOS_SOURCE_COMMIT: ${{ github.sha }}
         run: cargo build --release -p xynoos-cli -p xynoos-bench --locked
       - name: Probe ZRAM / Swap & Runner Environment
         run: |

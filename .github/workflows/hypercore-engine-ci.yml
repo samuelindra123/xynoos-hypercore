@@ -62,6 +62,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - name: Build Release
+        env:
+          XYNOOS_SOURCE_COMMIT: ${{ github.sha }}
         run: cargo build --workspace --release --locked
       - name: Run Lifecycle Benchmark
         run: |

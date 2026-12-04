@@ -31,6 +31,8 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
       - name: Build Workspace Artifacts (Release Mode)
+        env:
+          XYNOOS_SOURCE_COMMIT: ${{ github.sha }}
         run: cargo build --workspace --all-targets --release --locked
 
       - name: Execute Workspace Test Suite
@@ -119,6 +121,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
 
       - name: Build Benchmark Laboratory Artifacts
+        env:
+          XYNOOS_SOURCE_COMMIT: ${{ github.sha }}
         run: cargo build -p xynoos-bench --release --locked
 
       - name: Execute Milestone Q Benchmark Laboratory
