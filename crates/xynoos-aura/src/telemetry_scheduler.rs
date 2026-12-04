@@ -552,3 +552,35 @@ impl TelemetryScheduler {
         (mem_curr, oom, high)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn sample_reads_memory_usage_from_the_configured_target_cgroup() {
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let cgroup = std::env::temp_dir().join(format!(
+            "xynoos-cgroup-telemetry-{}-{unique}",
+            std::process::id()
+        ));
+        fs::create_dir(&cgroup).unwrap();
+        fs::write(cgroup.join("memory.current"), "4096\n").unwrap();
+        let events = cgroup.join("memory.events");
+        fs::write(&events, "low 0\nhigh 0\nmax 0\noom 0\n").unwrap();
+
+        let mut scheduler =
+            TelemetryScheduler::new(PathBuf::from("/proc"), PathBuf::from("/sys"), 1000);
+        scheduler.collect_sample(Some(&cgroup));
+        fs::write(&events, "low 0\nhigh 3\nmax 0\noom 0\n").unwrap();
+        let sample = scheduler.collect_sample(Some(&cgroup));
+
+        assert_eq!(sample.cgroup_memory_current_bytes, Some(4096));
+        assert_eq!(sample.cgroup_memory_events_high_delta, 3);
+        fs::remove_dir_all(cgroup).unwrap();
+    }
+}

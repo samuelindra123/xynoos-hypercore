@@ -1047,19 +1047,24 @@ impl AuraDaemon {
 
                 if let (Some(b), Some(snap)) = (backend, system_snapshot) {
                     if let Ok(id) = b.identity() {
-                        // Prefer actual cgroup memory.current from snapshot; fall back to read_low only if non-zero
-                        let current_usage = snap
-                            .cgroup
-                            .as_ref()
+                        // Use the pinned target backend. SystemSnapshot describes the daemon's
+                        // own cgroup, which may differ from the authorized workload target.
+                        let current_usage = b
+                            .read_current_bytes()
                             .ok()
-                            .and_then(|c| c.memory_current_bytes.as_ref().ok().copied())
-                            .filter(|&v| v > 0)
-                            .or_else(|| b.read_low().ok().filter(|&v| v > 0))
-                            .unwrap_or(0);
+                            .filter(|&value| value > 0 && value != u64::MAX);
 
-                        if let Some(action) =
-                            self.compute_workload_aware_action(&recommendation, current_usage)
-                        {
+                        if current_usage.is_none() && recommendation.to_action().is_some() {
+                            self.record_failure(
+                                "Declined kernel intervention: target cgroup memory.current is unavailable or invalid".into(),
+                            );
+                            step_had_error = true;
+                        }
+
+                        if let Some(action) = self.compute_workload_aware_action(
+                            &recommendation,
+                            current_usage.unwrap_or(0),
+                        ) {
                             let cpu_psi = snap.cpu_psi.as_ref().ok().map(|p| p.some.avg10);
                             let io_psi = snap.io_psi.as_ref().ok().map(|p| p.some.avg10);
                             let mem_psi =
@@ -1077,8 +1082,9 @@ impl AuraDaemon {
                                         .duration_since(std::time::UNIX_EPOCH)
                                         .map(|d| d.as_millis() as u64)
                                         .unwrap_or(0);
-                                    let authorization_sample =
-                                        self.telemetry_scheduler.collect_sample(None);
+                                    let authorization_sample = self
+                                        .telemetry_scheduler
+                                        .collect_sample(self.config.cgroup_target.as_deref());
                                     let authorization = authorize_runtime_intervention(
                                         &self.config,
                                         &mut self.continuous_coordinator,
@@ -1473,7 +1479,10 @@ impl AuraDaemon {
             }
 
             // Adaptive Telemetry & Workload Intelligence
-            let sample = self.telemetry_scheduler.collect_sample(None);
+            let target_cgroup = self.config.cgroup_target.clone();
+            let sample = self
+                .telemetry_scheduler
+                .collect_sample(target_cgroup.as_deref());
             let (workload, _) = crate::workload_controller::WorkloadController::classify(&sample);
             self.last_workload = Some(workload);
 
@@ -1520,7 +1529,7 @@ impl AuraDaemon {
             }
 
             let sys_snap = xynoos_pressureiq::system::collect_system();
-            let snap_now = collect_multi_resource(None);
+            let snap_now = collect_multi_resource(target_cgroup.as_deref());
             let now_inst = Instant::now();
             if let Some(ref prev) = prev_snap {
                 let multi_diag = diagnose_multi_resource(
@@ -1924,6 +1933,9 @@ mod tests {
                     Ok(12 * 1024 * 1024)
                 }
             }
+            fn read_current_bytes(&mut self) -> Result<u64, String> {
+                Ok(10 * 1024 * 1024)
+            }
             fn write_low(&mut self, _v: u64) -> Result<(), String> {
                 Ok(())
             }
@@ -1968,6 +1980,73 @@ mod tests {
         assert_eq!(out.cycles_failed, 1);
         assert!(out.current_backoff_ms >= 1000);
         assert!(out.last_error.is_some());
+    }
+
+    #[test]
+    fn transactional_runtime_refuses_to_use_memory_low_as_current_usage() {
+        struct MissingCurrentBackend {
+            id: Identity,
+            low_reads: u64,
+            writes: u64,
+        }
+        impl Backend for MissingCurrentBackend {
+            fn identity(&mut self) -> Result<Identity, String> {
+                Ok(self.id)
+            }
+            fn read_low(&mut self) -> Result<u64, String> {
+                self.low_reads += 1;
+                Ok(16 * 1024 * 1024)
+            }
+            fn read_current_bytes(&mut self) -> Result<u64, String> {
+                Err("memory.current unavailable".into())
+            }
+            fn write_low(&mut self, _value: u64) -> Result<(), String> {
+                self.writes += 1;
+                Ok(())
+            }
+        }
+
+        let mut daemon = AuraDaemon::new(DaemonConfig {
+            mode: DaemonMode::Transactional,
+            cgroup_target: Some(PathBuf::from("/sys/fs/cgroup/xynoos-test.scope")),
+            journal_file: None,
+            ..Default::default()
+        })
+        .unwrap();
+        let diagnosis = Diagnosis {
+            classes: vec!["elevated_pressure".into()],
+            evidence: Vec::new(),
+            limitations: Vec::new(),
+            available_pct: Some(20.0),
+            rates_per_second: std::collections::BTreeMap::new(),
+            disk_bytes_per_second: std::collections::BTreeMap::new(),
+            zram_ratios: std::collections::BTreeMap::new(),
+            interval_seconds: Some(1.0),
+            reliable: true,
+        };
+        let snapshot = xynoos_pressureiq::system::collect_system();
+        let mut backend = MissingCurrentBackend {
+            id: Identity {
+                device: 1,
+                inode: 2,
+                control_inode: 3,
+                mount_id: None,
+            },
+            low_reads: 0,
+            writes: 0,
+        };
+
+        let output = daemon
+            .step(&diagnosis, Some(&snapshot), Some(&mut backend))
+            .unwrap();
+
+        assert_eq!(backend.low_reads, 0, "memory.low is not usage telemetry");
+        assert_eq!(backend.writes, 0, "missing current usage must fail closed");
+        assert_eq!(output.cycles_failed, 1);
+        assert!(output
+            .last_error
+            .as_deref()
+            .is_some_and(|error| error.contains("target cgroup memory.current")));
     }
 
     #[test]
