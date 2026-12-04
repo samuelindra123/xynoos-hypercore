@@ -303,6 +303,22 @@ def parse_proc_metrics(pid):
     }
 
 
+def process_cpu_ticks(pid):
+    stat = read_text(f"/proc/{pid}/stat")
+    if not stat:
+        return None
+    close_paren = stat.rfind(")")
+    fields = stat[close_paren + 1 :].split() if close_paren >= 0 else []
+    if len(fields) <= 12:
+        return None
+    try:
+        # /proc/<pid>/stat fields 14 and 15 (utime and stime), indexed
+        # from the state field after the parenthesized command name.
+        return int(fields[11]) + int(fields[12])
+    except ValueError:
+        return None
+
+
 def write_cg(cg_dir, file_name, value):
     Path(cg_dir, file_name).write_text(str(value))
 
@@ -478,6 +494,8 @@ def run_single_trial(
     daemon_pid_file = Path(work_dir) / "daemon.pid"
     daemon_out = Path(work_dir) / "daemon.json"
     daemon_metrics = {}
+    daemon_cpu_start_ticks = None
+    daemon_cpu_start_time = None
     bench_bin = str(Path(xynoos_bin).with_name("xynoos-bench"))
 
     if candidate in ("candidate_c_observe_only", "candidate_d_advisory"):
@@ -493,6 +511,8 @@ def run_single_trial(
         if daemon_proc.poll() is not None:
             daemon_out_fh.flush()
             raise RuntimeError(f"{mode_flag} daemon exited during startup: {read_text(daemon_out)}")
+        daemon_cpu_start_ticks = process_cpu_ticks(daemon_proc.pid)
+        daemon_cpu_start_time = time.monotonic()
     elif candidate in ("candidate_e_transactional", "candidate_e_old_transactional"):
         # Historical aggressive static 55% session memory clamp
         target_fg_low = min(int(profile_cfg["session_mem_bytes"] * 0.45), 64 * 1024 * 1024)
@@ -735,6 +755,22 @@ def run_single_trial(
     if daemon_proc is not None:
         if daemon_proc.poll() is None:
             daemon_metrics = parse_proc_metrics(daemon_proc.pid)
+            daemon_cpu_end_ticks = process_cpu_ticks(daemon_proc.pid)
+            daemon_cpu_end_time = time.monotonic()
+            if (
+                daemon_cpu_start_ticks is not None
+                and daemon_cpu_end_ticks is not None
+                and daemon_cpu_start_time is not None
+            ):
+                tick_rate = os.sysconf("SC_CLK_TCK")
+                daemon_cpu_seconds = max(0, daemon_cpu_end_ticks - daemon_cpu_start_ticks) / tick_rate
+                daemon_cpu_elapsed = daemon_cpu_end_time - daemon_cpu_start_time
+                daemon_metrics["cpu_seconds"] = daemon_cpu_seconds
+                daemon_metrics["cpu_pct_one_logical_cpu"] = (
+                    daemon_cpu_seconds / daemon_cpu_elapsed * 100.0
+                    if daemon_cpu_elapsed > 0
+                    else None
+                )
             daemon_proc.send_signal(signal.SIGTERM)
             try:
                 daemon_proc.wait(timeout=5)
@@ -863,7 +899,10 @@ def run_single_trial(
         "zram_mm_stat_before": zram_stats_before,
         "zram_mm_stat_after": zram_stats_after,
         "daemon_rss_kib": daemon_metrics.get("rss_kib"),
+        "daemon_peak_rss_kib": daemon_metrics.get("peak_rss_kib"),
         "daemon_pss_kib": daemon_metrics.get("pss_kib"),
+        "daemon_cpu_seconds": daemon_metrics.get("cpu_seconds"),
+        "daemon_cpu_pct_one_logical_cpu": daemon_metrics.get("cpu_pct_one_logical_cpu"),
         "daemon_fds": daemon_metrics.get("fd_count"),
     }
 
@@ -1091,6 +1130,10 @@ def main():
                     "bg_high_throttle_events": summarize([r["bg_high_throttle_events"] for r in c_rows]),
                     "bg_oom_events": summarize([r["bg_oom_events"] for r in c_rows]),
                     "daemon_rss_kib": summarize([r["daemon_rss_kib"] for r in c_rows if r["daemon_rss_kib"] is not None]),
+                    "daemon_peak_rss_kib": summarize([r["daemon_peak_rss_kib"] for r in c_rows if r["daemon_peak_rss_kib"] is not None]),
+                    "daemon_pss_kib": summarize([r["daemon_pss_kib"] for r in c_rows if r["daemon_pss_kib"] is not None]),
+                    "daemon_cpu_seconds": summarize([r["daemon_cpu_seconds"] for r in c_rows if r["daemon_cpu_seconds"] is not None]),
+                    "daemon_cpu_pct_one_logical_cpu": summarize([r["daemon_cpu_pct_one_logical_cpu"] for r in c_rows if r["daemon_cpu_pct_one_logical_cpu"] is not None]),
                 }
 
     # Controlled pairwise comparisons: Candidate E (Old & New) vs Baseline B (Optimized Linux)
@@ -1162,7 +1205,8 @@ def main():
         "zram_devices_before": zram_start,
         "zram_devices_after": zram_end,
         "zram_active": zram_active,
-        "baseline_b_qualified": zram_active,
+        "active_zram_state_observed": zram_active,
+        "conventional_tuning_profile_qualified": False,
         "memory_pressure_observed": memory_pressure_observed,
         "memory_pressure_evidence": pressure_evidence,
         "seed": args.seed,

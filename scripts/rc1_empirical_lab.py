@@ -390,6 +390,7 @@ def main():
     if not args.xynoos_bin.is_file():
         raise SystemExit(f"Production CLI binary is required but missing: {args.xynoos_bin}")
     args.out_dir.mkdir(parents=True, exist_ok=True)
+    args.out_dir = args.out_dir.resolve()
 
     srv, http_port = start_local_http_server()
     atexit.register(srv.shutdown)

@@ -76,6 +76,12 @@ def main():
             require(record["benchmark_lease_restored"] is True, f"benchmark lease restoration failed: {identity}")
         else:
             require(record["benchmark_lease_path_used"] is False, f"unexpected lease path: {identity}")
+        if record["candidate"] in ("candidate_c_observe_only", "candidate_d_advisory"):
+            require(record["daemon_rss_kib"] is not None, f"daemon RSS sample is missing: {identity}")
+            require(record["daemon_peak_rss_kib"] is not None, f"daemon peak RSS sample is missing: {identity}")
+            require(record["daemon_pss_kib"] is not None, f"daemon PSS sample is missing: {identity}")
+            require(record["daemon_cpu_seconds"] is not None, f"daemon CPU time sample is missing: {identity}")
+            require(record["daemon_cpu_pct_one_logical_cpu"] is not None, f"daemon CPU percentage sample is missing: {identity}")
         if record["workload"] in ("dev_compile", "mixed_multitask"):
             require(record["compiler_ok"] is True, f"background compiler workload failed: {identity}")
             require(record["compiler_input_sha256"] and record["compiler_output_sha256"], f"compiler input/output identity missing: {identity}")
@@ -85,13 +91,17 @@ def main():
             require(record["browser_interaction_latency_ms"]["n"] == 3, f"browser did not complete three repeated interaction runs: {identity}")
 
     env = report["environment"]
-    require(env["zram_active"] and env["baseline_b_qualified"], "summary did not retain the active zram qualification")
+    require(env["zram_active"] and env["active_zram_state_observed"], "summary did not retain the active zram state")
+    require(env["conventional_tuning_profile_qualified"] is False, "active zram alone must not qualify a full conventional tuning profile")
     require(env["laboratory_scope"] == "delegated_workload_cgroup_v2", "laboratory scope is not explicit")
     require(env["complete_constrained_guest_established"] is False, "workload cgroup must not be reported as a complete constrained guest")
     require(env["production_adaptive_runtime_qualified"] is False, "benchmark lease is not the production adaptive runtime")
     require(report["configuration_comparison_valid"] is False, "A/B configuration states are not verified as distinct")
     require(report["production_runtime_path_used"] is False, "benchmark lease must not be reported as production runtime")
     require(report["comparative_effectiveness_qualification"].startswith("INCONCLUSIVE_"), "A/B and production effectiveness must remain inconclusive")
+    evidence = env["memory_pressure_evidence"]
+    for key in ("cgroup_memory_psi_some", "cgroup_memory_psi_full", "cgroup_high_events", "cgroup_swap_peak", "cgroup_reclaim"):
+        require(evidence.get(key) is True, f"required measured cgroup pressure evidence is missing: {key}")
 
     print(f"Validated {len(records)} completed workload trials across {len(workloads)} workloads and {expected_per_key} repetitions.")
     print(f"Measured cgroup memory pressure: {env['memory_pressure_observed']} ({env['memory_pressure_evidence']})")
