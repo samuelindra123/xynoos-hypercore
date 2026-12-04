@@ -5,6 +5,7 @@ from pathlib import Path
 
 from daemon_soak_sampler import (
     CSV_FIELDS,
+    parse_pid_lock,
     parse_proc_stat,
     parse_status,
     read_process_sample,
@@ -35,6 +36,23 @@ class DaemonSoakSamplerTests(unittest.TestCase):
             parse_proc_stat(proc_stat(42, "x"), 43)
         with self.assertRaisesRegex(ValueError, "missing fields"):
             parse_proc_stat("42 (x) S 0 1")
+
+    def test_pid_lock_validates_compatibility_pid_and_json_identity(self) -> None:
+        record = parse_pid_lock(
+            '42\n{"pid":42,"start_ticks":303,"boot_id":"boot-abc"}\n',
+            expected_pid=42,
+        )
+        self.assertEqual(record["pid"], 42)
+        self.assertEqual(record["start_ticks"], 303)
+        self.assertEqual(record["boot_id"], "boot-abc")
+
+    def test_pid_lock_rejects_mismatched_or_incomplete_identity(self) -> None:
+        with self.assertRaisesRegex(ValueError, "PID mismatch"):
+            parse_pid_lock('41\n{"pid":42,"start_ticks":303}\n', expected_pid=42)
+        with self.assertRaisesRegex(ValueError, "missing its JSON"):
+            parse_pid_lock("42\n", expected_pid=42)
+        with self.assertRaisesRegex(ValueError, "valid process start time"):
+            parse_pid_lock('42\n{"pid":42,"start_ticks":null}\n', expected_pid=42)
 
     def test_status_requires_numeric_rss_and_context_switch_fields(self) -> None:
         values = parse_status(
