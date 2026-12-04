@@ -1,15 +1,18 @@
 # Debian packaging and reproducible builds
 
 This is an upstream developer package, not an official Debian archive package
-or a signed release. See REPORT.md for measured status. Primary target: Debian 13
-Trixie amd64; MX based on Trixie requires independent validation. Only amd64 is
-declared. ARM, i386 and other architectures are not built or supported.
+or a signed release. See REPORT.md for measured status. The Debian 12 Bookworm
+and Debian 13 Trixie amd64 suites are the package lifecycle targets; physical
+MX/N5000 acceptance remains separate. Only amd64 is declared. ARM, i386 and
+other architectures are not built or supported.
 
-The actual Cargo package is `xynoos-cli`, version `0.1.0-preview.3`, with two binary
-targets. Only `xynoos` is installed. Debian maps the prerelease to
-`0.1.0~preview.3-1`, which sorts before `0.1.0`. The revision is packaging-specific;
-the upstream version is unchanged. Future releases must update Cargo and changelog
-together. Do not reuse a published version for different bytes.
+The current Cargo candidate is `xynoos-cli` version `0.1.0-preview.4`, with two
+binary targets. Only `xynoos` is installed. Debian maps the prerelease to
+`0.1.0~preview.4-1`, which sorts before `0.1.0`. This candidate is not a claim of
+publication; the public repository still needs an owner-approved signed release.
+The Debian revision is packaging-specific; the upstream version is unchanged.
+Future releases must update Cargo and changelog together. Do not reuse a
+published version for different bytes.
 
 The package uses source format 3.0 (quilt), debhelper-compat 13, standard
 `dpkg-buildpackage`, `dh_shlibdeps`, `dh_gencontrol` and `dh_fixperms`. It installs
@@ -22,11 +25,14 @@ Cargo, GPU library or systemd is required at runtime. The optional build feature
 
 The source uses `Option::is_none_or` (Rust 1.82). Locked dependencies declare
 requirements at or below that level. Rust 1.82 tests and release builds passed in
-CI and the manifests declare it. Trixie's packaged 1.85.1 passed clean builds; Bookworm's 1.63
-cannot compile this source or parse the v4 lockfile. Do not replace the system
-compiler or install rustup on the target desktop. Build on Trixie. Bookworm runtime
-tests passed and are separate from build support. CI also validates the existing 1.100.0
-toolchain; the signed release workflow is untouched.
+CI and the manifests declare it. Trixie's packaged 1.85.1 passes the clean source
+build; Bookworm's 1.63 cannot compile this source or parse the v4 lockfile. The
+binary is linked against a separately pinned Bookworm amd64 libc sysroot while
+the compiler and packaging tools remain in the isolated Trixie build root. The
+Bookworm lifecycle executes the extracted and installed binaries on Bookworm,
+so an incompatible GLIBC symbol requirement fails the job. Do not replace the
+system compiler or install rustup on the target desktop. CI also validates the
+1.100.0 toolchain; the signed release workflow is untouched.
 
 Sources: [Trixie rustc](https://packages.debian.org/trixie/rustc),
 [Bookworm rustc](https://packages.debian.org/bookworm/rustc),
@@ -75,11 +81,15 @@ including the updates suite. Archive signatures
 remain mandatory. Historical expiry checks alone are disabled. This snapshot must
 be deliberately refreshed for security updates; it is not a runtime repository.
 
-`mmdebstrap` creates a clean build tarball. sbuild unshare extracts it independently
+`mmdebstrap` creates a pinned Bookworm libc sysroot and a clean Trixie build
+tarball. The sysroot package list and archive checksum are retained in the
+artifact manifest. sbuild unshare extracts the combined Trixie root independently
 twice, builds with networking disabled, an empty package-local CARGO_HOME,
 `--frozen`, generic x86-64 flags, remapped source paths and no incremental cache.
-`dpkg-buildpackage` derives SOURCE_DATE_EPOCH from changelog. The Git timestamp is
-recorded separately. No developer HOME, native CPU flags or host compiler is used.
+The target linker uses the Bookworm sysroot; build scripts and packaging tools
+run in the Trixie build environment. `dpkg-buildpackage` derives SOURCE_DATE_EPOCH
+from changelog. The Git timestamp is recorded separately. No developer HOME,
+native CPU flags or host compiler is used.
 
 The CI container runs these commands through the checked-in script:
 

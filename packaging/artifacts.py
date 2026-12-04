@@ -37,11 +37,17 @@ def main():
               "control": subprocess.check_output(["dpkg-deb", "-I", str(first[0])], text=True),
               "files": subprocess.check_output(["dpkg-deb", "-c", str(first[0])], text=True)}
     report["source"] = json.loads(next((out / "source").glob("xynoos-hypercore-*/packaging/source.json")).read_text())
+    report["runtime_abi_sysroot"] = {
+        "distribution": "Debian Bookworm",
+        "packages": (out / "bookworm-sysroot-packages.txt").read_text().splitlines(),
+        "archive_sha256": (out / "bookworm-sysroot.sha256").read_text().split()[0],
+    }
     (out / "provenance.json").write_text(json.dumps(report, indent=2) + "\n")
     # Do not include the unpacked source tree or logs in the release-like manifest.
     paths = sorted(p for directory in ("first", "second", "source") for p in (out / directory).iterdir()
                    if p.is_file() and p.suffix in {".deb", ".buildinfo", ".changes", ".dsc", ".xz"})
-    paths += [out / "provenance.json", out / "build-root.sha256", out / "bootstrap-packages.txt", out / "elf.txt"]
+    paths += [out / "provenance.json", out / "build-root.sha256", out / "bootstrap-packages.txt",
+              out / "bookworm-sysroot-packages.txt", out / "bookworm-sysroot.sha256", out / "elf.txt"]
     (out / "SHA256SUMS").write_text("".join(
         hashlib.sha256(p.read_bytes()).hexdigest() + "  " + str(p.relative_to(out)) + "\n" for p in paths))
     subprocess.run(["sha256sum", "-c", "SHA256SUMS"], cwd=out, check=True)
