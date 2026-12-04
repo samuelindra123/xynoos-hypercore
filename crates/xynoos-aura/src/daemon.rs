@@ -1479,8 +1479,10 @@ impl AuraDaemon {
             }
 
             // Adaptive Telemetry & Workload Intelligence
-            let target_cgroup = self.config.cgroup_target.as_deref();
-            let sample = self.telemetry_scheduler.collect_sample(target_cgroup);
+            let target_cgroup = self.config.cgroup_target.clone();
+            let sample = self
+                .telemetry_scheduler
+                .collect_sample(target_cgroup.as_deref());
             let (workload, _) = crate::workload_controller::WorkloadController::classify(&sample);
             self.last_workload = Some(workload);
 
@@ -1527,7 +1529,7 @@ impl AuraDaemon {
             }
 
             let sys_snap = xynoos_pressureiq::system::collect_system();
-            let snap_now = collect_multi_resource(target_cgroup);
+            let snap_now = collect_multi_resource(target_cgroup.as_deref());
             let now_inst = Instant::now();
             if let Some(ref prev) = prev_snap {
                 let multi_diag = diagnose_multi_resource(
