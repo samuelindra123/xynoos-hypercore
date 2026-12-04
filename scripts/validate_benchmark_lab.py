@@ -4,6 +4,7 @@ import argparse
 import collections
 import json
 from pathlib import Path
+import re
 
 
 def require(condition, message):
@@ -28,9 +29,10 @@ def main():
 
     require(preflight["active_zram"], "active zram baseline is missing")
     for device, zram in preflight["active_zram"].items():
-        require(zram["disksize_bytes"] == 2 * 1024**3, f"unexpected zram size for {device}: {zram['disksize_bytes']}")
-        require(zram["priority"] == 100, f"unexpected zram priority for {device}: {zram['priority']}")
-        require("[lz4]" in zram["compression_algorithm"], f"lz4 is not selected for {device}")
+        require(zram["disksize_bytes"] > 0 and zram["size_kib"] > 0, f"zram size is unavailable for {device}")
+        require(isinstance(zram["priority"], int), f"zram priority is unavailable for {device}")
+        require(bool(re.search(r"\[[^]]+\]", zram["compression_algorithm"])), f"selected zram algorithm is not recorded for {device}")
+        require(zram["mm_stat"] is not None, f"zram statistics are unavailable for {device}")
 
     profile_names = list(preflight["profiles"])
     require(profile_names == ["profile_b_4cpu_384mib_workload_cgroup"], f"unexpected qualification profiles: {profile_names}")

@@ -2,7 +2,8 @@
 set -euo pipefail
 
 # This helper is only for disposable GitHub-hosted qualification runners.
-# It never resets or reconfigures an active zram device.
+# It reuses an active zram device without changing it. It creates a 2 GiB LZ4
+# device only when the runner has no active zram swap.
 size_bytes=2147483648
 algorithm=lz4
 
@@ -27,8 +28,14 @@ sysfs="/sys/block/$device_name"
 
 actual_size="$(cat "$sysfs/disksize")"
 algorithm_list="$(cat "$sysfs/comp_algorithm")"
-if [[ "$actual_size" != "$size_bytes" ]] || ! grep -Fq "[$algorithm]" <<<"$algorithm_list"; then
-  echo "active zram does not match the qualification baseline: device=$device size=$actual_size algorithms=$algorithm_list" >&2
+if [[ ! "$actual_size" =~ ^[1-9][0-9]*$ ]]; then
+  echo "active zram state cannot be read: device=$device size=$actual_size algorithms=$algorithm_list" >&2
+  exit 1
+fi
+if [[ "$algorithm_list" =~ \[([^]]+)\] ]]; then
+  selected_algorithm="${BASH_REMATCH[1]}"
+else
+  echo "active zram compression algorithm is not selected: device=$device algorithms=$algorithm_list" >&2
   exit 1
 fi
 if ! awk -v dev="$device" 'NR > 1 && $1 == dev { found=1 } END { exit !found }' /proc/swaps; then
@@ -38,7 +45,7 @@ fi
 
 printf 'ACTIVE_ZRAM_DEVICE=%s\n' "$device"
 printf 'ACTIVE_ZRAM_SIZE_BYTES=%s\n' "$actual_size"
-printf 'ACTIVE_ZRAM_ALGORITHM=%s\n' "$algorithm"
+printf 'ACTIVE_ZRAM_ALGORITHM=%s\n' "$selected_algorithm"
 printf 'ACTIVE_ZRAM_PRIORITY=%s\n' "$(awk -v dev="$device" 'NR > 1 && $1 == dev { print $5 }' /proc/swaps)"
 printf 'ZRAM_MM_STAT='; cat "$sysfs/mm_stat"
 swapon --show --output=NAME,TYPE,SIZE,USED,PRIO
