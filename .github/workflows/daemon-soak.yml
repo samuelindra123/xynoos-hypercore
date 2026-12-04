@@ -1,5 +1,9 @@
 name: Sustained Daemon Soak Test
 on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main, "feat/*", "fix/*", "task/*"]
   workflow_dispatch:
     inputs:
       duration_minutes:
@@ -11,8 +15,23 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: daemon-soak-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
+  sampler-tests:
+    name: Daemon Soak Sampler Unit Tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate procfs parsing and sample statistics
+        run: python3 scripts/test_daemon_soak_sampler.py
+
   soak:
+    if: github.event_name == 'workflow_dispatch'
+    needs: sampler-tests
     name: Sustained Daemon Reliability Soak
     runs-on: ubuntu-24.04
     timeout-minutes: 70
@@ -23,56 +42,207 @@ jobs:
         env:
           XYNOOS_SOURCE_COMMIT: ${{ github.sha }}
         run: cargo build --release -p xynoos-bench -p xynoos-cli --locked
-      - name: Execute Bounded Sustained Daemon Soak
+      - name: Execute and validate bounded ObserveOnly soak
         env:
           SOAK_MINUTES: ${{ inputs.duration_minutes }}
+          SOURCE_COMMIT: ${{ github.sha }}
         run: |
-          set -euo pipefail
-          MINS=$(python3 -c 'import os; v=int(os.environ.get("SOAK_MINUTES","15")); print(max(1, min(60, v)))')
-          echo "Running sustained daemon soak for ${MINS} minute(s) in ObserveOnly mode..."
-          TMPDIR_S=$(mktemp -d)
-          PID_FILE="$TMPDIR_S/soak.pid"
-          t_start=$(date +%s%N)
+          set -Eeuo pipefail
+          MINS=$(python3 -c 'import os,sys; value=int(os.environ.get("SOAK_MINUTES") or "15"); sys.exit("duration_minutes must be between 15 and 60") if not 15 <= value <= 60 else None; print(value)')
           SECS=$((MINS * 60))
-          CYCLES=$SECS
-          target/release/xynoos daemon --mode observe-only --interval-ms 1000 --max-cycles "$CYCLES" --pid-file "$PID_FILE" > "$TMPDIR_S/final.json" &
-          DPID=$!
-          for _ in $(seq 1 50); do
-            [ -f "$PID_FILE" ] && break
-            sleep 0.02
-          done
-          t_ready=$(date +%s%N)
-          STARTUP_MS=$(( (t_ready - t_start) / 1000000 ))
-          echo "startup_to_pid_ready_ms=$STARTUP_MS"
-          END=$(( $(date +%s) + SECS ))
-          echo "timestamp,rss_kib,pss_kib,vol_ctx,nonvol_ctx,fd_count,utime_ticks,stime_ticks" > "$TMPDIR_S/soak.csv"
-          while [ "$(date +%s)" -lt "$END" ] && kill -0 "$DPID" 2>/dev/null; do
-            RSS=$(awk '/VmRSS:/ {print $2}' /proc/$DPID/status 2>/dev/null || echo 0)
-            PSS=$(awk '/Pss:/ {print $2}' /proc/$DPID/smaps_rollup 2>/dev/null || echo 0)
-            VCTX=$(awk '/voluntary_ctxt_switches:/ {print $2}' /proc/$DPID/status 2>/dev/null || echo 0)
-            NVCTX=$(awk '/nonvoluntary_ctxt_switches:/ {print $2}' /proc/$DPID/status 2>/dev/null || echo 0)
-            FDS=$(ls /proc/$DPID/fd 2>/dev/null | wc -l || echo 0)
-            TICKS=$(awk '{print $14","$15}' /proc/$DPID/stat 2>/dev/null || echo "0,0")
-            echo "$(date +%s),$RSS,$PSS,$VCTX,$NVCTX,$FDS,$TICKS" >> "$TMPDIR_S/soak.csv"
-            sleep 15
-          done
-          if kill -0 "$DPID" 2>/dev/null; then
-            kill -TERM "$DPID" 2>/dev/null || true
-            for _ in $(seq 1 50); do
-              kill -0 "$DPID" 2>/dev/null || break
-              sleep 0.1
-            done
-          fi
-          wait "$DPID" 2>/dev/null || true
-          echo "=== SOAK SUMMARY ==="
-          head -n 5 "$TMPDIR_S/soak.csv"
-          echo "..."
-          tail -n 10 "$TMPDIR_S/soak.csv"
-          cat "$TMPDIR_S/final.json"
-          test ! -f "$PID_FILE"
+          TMPDIR_S=$(mktemp -d)
+          DPID=
           mkdir -p soak-results
-          cp "$TMPDIR_S/soak.csv" "$TMPDIR_S/final.json" soak-results/
-          rm -rf "$TMPDIR_S"
+
+          proc_state() {
+            if [ -r "/proc/$DPID/status" ]; then
+              awk '/^State:/ {print $2}' "/proc/$DPID/status"
+            fi
+          }
+
+          cleanup() {
+            local rc=$?
+            trap - EXIT
+            if [ -n "${DPID:-}" ]; then
+              local state
+              state=$(proc_state || true)
+              if [ -n "$state" ] && [ "$state" != Z ] && [ "$state" != X ]; then
+                kill -TERM "$DPID" 2>/dev/null || true
+                for _ in $(seq 1 100); do
+                  state=$(proc_state || true)
+                  [ -z "$state" ] || [ "$state" = Z ] || [ "$state" = X ] && break
+                  sleep 0.1
+                done
+                state=$(proc_state || true)
+                if [ -n "$state" ] && [ "$state" != Z ] && [ "$state" != X ]; then
+                  kill -KILL "$DPID" 2>/dev/null || true
+                fi
+              fi
+              wait "$DPID" 2>/dev/null || true
+            fi
+            if [ -d "$TMPDIR_S" ]; then
+              cp -a "$TMPDIR_S"/. soak-results/ 2>/dev/null || true
+              rm -rf "$TMPDIR_S"
+            fi
+            exit "$rc"
+          }
+          trap cleanup EXIT
+
+          PID_FILE="$TMPDIR_S/soak.pid"
+          target/release/xynoos daemon \
+            --mode observe-only \
+            --pid-file "$PID_FILE" \
+            --auth-file "$TMPDIR_S/authorization.json" \
+            --journal-file "$TMPDIR_S/journal.json" \
+            --active-interventions-file "$TMPDIR_S/active-interventions.json" \
+            >"$TMPDIR_S/daemon-diagnostics.json" 2>"$TMPDIR_S/daemon.stderr" &
+          DPID=$!
+
+          START_WAIT_BEGIN=$(date +%s%N)
+          for _ in $(seq 1 300); do
+            if [ -s "$PID_FILE" ]; then
+              break
+            fi
+            STATE=$(proc_state || true)
+            if [ -z "$STATE" ] || [ "$STATE" = Z ] || [ "$STATE" = X ]; then
+              echo "Daemon exited before creating its PID file" >&2
+              cat "$TMPDIR_S/daemon.stderr" >&2 || true
+              exit 1
+            fi
+            sleep 0.1
+          done
+          if [ ! -s "$PID_FILE" ]; then
+            echo "Daemon did not create its PID file within 30 seconds" >&2
+            exit 1
+          fi
+          test "$(cat "$PID_FILE")" = "$DPID"
+          STARTUP_MS=$(( ($(date +%s%N) - START_WAIT_BEGIN) / 1000000 ))
+          EXPECTED_START_TICKS=$(python3 - "$DPID" <<'PY'
+          import sys
+          from pathlib import Path
+          from scripts.daemon_soak_sampler import parse_proc_stat
+          pid = int(sys.argv[1])
+          print(parse_proc_stat((Path('/proc') / str(pid) / 'stat').read_text(), pid)['process_start_ticks'])
+          PY
+          )
+          echo "daemon_pid_ready_ms=$STARTUP_MS process_start_ticks=$EXPECTED_START_TICKS"
+
+          python3 scripts/daemon_soak_sampler.py \
+            --pid "$DPID" \
+            --duration-seconds "$SECS" \
+            --interval-seconds 15 \
+            --expected-start-ticks "$EXPECTED_START_TICKS" \
+            --csv "$TMPDIR_S/soak.csv" \
+            --summary "$TMPDIR_S/sample-summary.json"
+
+          STATE=$(proc_state || true)
+          if [ -z "$STATE" ] || [ "$STATE" = Z ] || [ "$STATE" = X ]; then
+            echo "Daemon exited before the requested soak completed" >&2
+            exit 1
+          fi
+          t_stop=$(date +%s%N)
+          kill -TERM "$DPID"
+          for _ in $(seq 1 300); do
+            STATE=$(proc_state || true)
+            if [ -z "$STATE" ] || [ "$STATE" = Z ] || [ "$STATE" = X ]; then
+              break
+            fi
+            sleep 0.1
+          done
+          STOP_LATENCY_MS=$(( ($(date +%s%N) - t_stop) / 1000000 ))
+          STATE=$(proc_state || true)
+          if [ -n "$STATE" ] && [ "$STATE" != Z ] && [ "$STATE" != X ]; then
+            echo "Daemon did not stop within 30 seconds after SIGTERM" >&2
+            exit 1
+          fi
+          if wait "$DPID"; then
+            DAEMON_EXIT_CODE=0
+          else
+            DAEMON_EXIT_CODE=$?
+          fi
+          DPID=
+
+          if [ -e "$PID_FILE" ]; then
+            PIDFILE_REMOVED=false
+          else
+            PIDFILE_REMOVED=true
+          fi
+
+          python3 - "$TMPDIR_S" "$SECS" "$MINS" "$STARTUP_MS" "$STOP_LATENCY_MS" "$DAEMON_EXIT_CODE" "$PIDFILE_REMOVED" "$SOURCE_COMMIT" <<'PY'
+          import json
+          import platform
+          import sys
+          from pathlib import Path
+
+          root = Path(sys.argv[1])
+          requested_seconds = int(sys.argv[2])
+          minutes = int(sys.argv[3])
+          startup_ms = int(sys.argv[4])
+          stop_latency_ms = int(sys.argv[5])
+          daemon_exit_code = int(sys.argv[6])
+          pidfile_removed = sys.argv[7] == 'true'
+          source_commit = sys.argv[8]
+          samples = json.loads((root / 'sample-summary.json').read_text())
+          daemon = json.loads((root / 'daemon-diagnostics.json').read_text())
+
+          mode = str(daemon.get('mode', '')).lower().replace('_', '-').replace(' ', '-')
+          checks = {
+              'sampled_requested_duration': samples['sampled_duration_seconds'] >= requested_seconds - 1,
+              'minimum_sample_count': samples['sample_count'] >= max(2, requested_seconds // 15 - 1),
+              'daemon_uptime_matches_soak': daemon.get('uptime_secs', 0) >= requested_seconds - 1,
+              'observe_only_mode': mode in {'observe-only', 'observeonly'},
+              'completed_telemetry_cycles': daemon.get('cycles_completed', 0) > 0,
+              'zero_failed_cycles': daemon.get('cycles_failed', -1) == 0,
+              'final_telemetry_present': daemon.get('last_telemetry') is not None,
+              'no_active_interventions': not daemon.get('active_interventions', []),
+              'graceful_process_exit': daemon_exit_code == 0,
+              'pid_file_removed': pidfile_removed,
+              'bounded_sigterm_shutdown': stop_latency_ms <= 30000,
+          }
+
+          def read_mem_total_kib():
+              for line in Path('/proc/meminfo').read_text().splitlines():
+                  if line.startswith('MemTotal:'):
+                      return int(line.split()[1])
+              return None
+
+          report = {
+              'qualification_status': 'PASS' if all(checks.values()) else 'FAIL',
+              'source_commit': source_commit,
+              'requested_duration_minutes': minutes,
+              'requested_duration_seconds': requested_seconds,
+              'sampler': samples,
+              'daemon_diagnostics': daemon,
+              'startup_to_pid_ready_ms': startup_ms,
+              'sigterm_shutdown_latency_ms': stop_latency_ms,
+              'daemon_exit_code': daemon_exit_code,
+              'pid_file_removed': pidfile_removed,
+              'checks': checks,
+              'runtime_budgets': {
+                  'p95_rss_below_10_mib': samples['rss_kib']['p95'] < 10 * 1024,
+                  'p95_pss_below_10_mib': samples['pss_kib']['p95'] < 10 * 1024,
+                  'average_idle_cpu_below_0_5_percent_one_cpu': samples['average_cpu_percent_one_logical_cpu'] < 0.5,
+                  'fd_count_growth': samples['fd_count']['growth'],
+              },
+              'host': {
+                  'os': platform.platform(),
+                  'kernel': platform.release(),
+                  'logical_cpu_count': __import__('os').cpu_count(),
+                  'memory_total_kib': read_mem_total_kib(),
+              },
+              'limitations': [
+                  'ObserveOnly daemon soak on a hosted GitHub runner; not physical N5000 qualification.',
+                  'The daemon PID file marks process setup, not a separately timed telemetry-ready event.',
+                  'A bounded soak characterizes this interval and does not prove absence of all long-term leaks.',
+              ],
+          }
+          (Path('soak-results') / 'final.json').write_text(json.dumps(report, indent=2) + '\n')
+          print(json.dumps(report, indent=2))
+          if not all(checks.values()):
+              failed = ', '.join(key for key, passed in checks.items() if not passed)
+              print(f'FAIL: soak assertions failed: {failed}', file=sys.stderr)
+              sys.exit(1)
+          PY
       - uses: actions/upload-artifact@v4
         if: always()
         with:
