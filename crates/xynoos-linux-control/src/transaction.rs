@@ -38,6 +38,11 @@ impl Identity {
 pub trait Backend {
     fn identity(&mut self) -> Result<Identity, String>;
     fn read_low(&mut self) -> Result<u64, String>;
+    /// Read live usage from the exact target represented by this backend.
+    /// Implementations without a trustworthy target-scoped source must fail closed.
+    fn read_current_bytes(&mut self) -> Result<u64, String> {
+        Err("target memory.current not implemented".into())
+    }
     fn write_low(&mut self, value: u64) -> Result<(), String>;
 
     fn read_high(&mut self) -> Result<u64, String> {
@@ -678,6 +683,10 @@ impl Backend for WorkloadCgroup {
             .trim()
             .parse()
             .map_err(|_| "invalid memory.low".into())
+    }
+
+    fn read_current_bytes(&mut self) -> Result<u64, String> {
+        WorkloadCgroup::read_current_bytes(self)
     }
 
     fn write_low(&mut self, value: u64) -> Result<(), String> {
