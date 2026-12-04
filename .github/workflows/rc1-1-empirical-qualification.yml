@@ -46,28 +46,10 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends gcc chromium jq util-linux
 
-      - name: Attempt and verify disposable-runner ZRAM baseline
+      - name: Establish active disposable-runner ZRAM baseline
         run: |
-          set +e
-          status="unavailable"
-          if sudo modprobe zram num_devices=1; then
-            if sudo zramctl /dev/zram0 --reset && \
-               sudo zramctl /dev/zram0 --size 2G --algorithm lz4 && \
-               sudo mkswap /dev/zram0 && \
-               sudo swapon --priority 100 /dev/zram0; then
-              if awk 'NR > 1 && $1 == "/dev/zram0" { found=1 } END { exit !found }' /proc/swaps; then
-                status="active"
-              fi
-            fi
-          fi
-          printf '{"zram_setup_status":"%s"}\n' "$status" > zram-setup-status.json
-          cat zram-setup-status.json
-          swapon --show
-          if test -e /sys/block/zram0; then
-            cat /sys/block/zram0/disksize
-            cat /sys/block/zram0/comp_algorithm
-            cat /sys/block/zram0/mm_stat
-          fi
+          set -euo pipefail
+          scripts/prepare_ci_zram.sh
 
       - name: Build Release Binaries
         run: cargo build -p xynoos-cli -p xynoos-bench --release --locked
@@ -99,7 +81,7 @@ jobs:
           for cfg in data['configurations']:
               assert cfg['browser_navigation_latency_ms']['n'] >= 5, "Must have at least 5 trials"
               assert cfg['compiler_wall_duration_ms']['n'] >= 5, "Must have at least 5 trials"
-              assert cfg['memory_workload_duration_ms']['n'] >= 5, "Must have at least 5 trials"
+              assert cfg['memory_pressure_duration_ms']['n'] >= 5, "Must have at least 5 memory-workload trials"
               assert cfg['storage_io_throughput_mb_s']['n'] >= 5, "Must have at least 5 trials"
               assert cfg['configuration_comparison_valid'] is False
               assert cfg['kernel_intervention_readback_verified'] is False
