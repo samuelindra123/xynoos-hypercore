@@ -12,7 +12,6 @@ Vcs-Browser: https://github.com/samuelindra123/xynoos-hypercore
 Package: xynoos-hypercore
 Architecture: amd64
 Depends: ${shlibs:Depends}, ${misc:Depends}
-Built-Using: ${xynoos:Built-Using}
 Description: experimental read-only Linux resource intelligence
  Xynoos HyperCore observes bounded Linux resource telemetry and produces
  experimental resource plans. It runs on demand without a daemon, kernel

@@ -19,6 +19,16 @@ mkdir -p /out/first /out/second
 chown -R builder:builder /out
 tree=$(find /out/source -mindepth 1 -maxdepth 1 -type d -name 'xynoos-hypercore-*')
 test -n "$tree"
+test -x /rust-toolchain/bin/rustc
+test -x /rust-toolchain/bin/cargo
+test "$(/rust-toolchain/bin/rustc --version | awk '{print $2}')" = "1.82.0"
+test "$(/rust-toolchain/bin/cargo --version | awk '{print $2}')" = "1.82.0"
+# Keep the exact upstream MSRV toolchain available inside each isolated sbuild root.
+tar --sort=name --mtime='@0' --owner=0 --group=0 --numeric-owner \
+  --pax-option=delete=atime,delete=ctime -cf /srv/xynoos-rust-toolchain.tar \
+  -C /rust-toolchain .
+sha256sum /srv/xynoos-rust-toolchain.tar | awk '{print $1}' > /out/package-toolchain.sha256
+/rust-toolchain/bin/rustc --version --verbose > /out/package-toolchain-version.txt
 # The source export contains no .git and never reads a developer HOME.
 cd "$tree"
 dpkg-buildpackage -S -us -uc -d
@@ -40,13 +50,14 @@ chroot /srv/bookworm-sysroot dpkg-query -W -f='${binary:Package}\t${Version}\n' 
 tar --sort=name --mtime='@0' --owner=0 --group=0 --numeric-owner \
   --pax-option=delete=atime,delete=ctime -cf /srv/bookworm-sysroot.tar \
   -C /srv/bookworm-sysroot .
-sha256sum /srv/bookworm-sysroot.tar > /out/bookworm-sysroot.sha256
+sha256sum /srv/bookworm-sysroot.tar | awk '{print $1}' > /out/bookworm-sysroot.sha256
 mmdebstrap --variant=buildd --architectures=amd64 \
   --include=cargo,rustc,debhelper,python3,ca-certificates \
   --aptopt='Acquire::Check-Valid-Until "false"' \
   --aptopt='Acquire::Retries "2"' \
   --aptopt='Acquire::http::Timeout "30"' \
   --customize-hook='echo "Acquire::Check-Valid-Until \"false\";" > "$1/etc/apt/apt.conf.d/99snapshot"' \
+  --customize-hook='mkdir -p "$1/opt/xynoos-rust-toolchain" && tar -xf /srv/xynoos-rust-toolchain.tar -C "$1/opt/xynoos-rust-toolchain"' \
   --customize-hook='mkdir -p "$1/opt/xynoos-bookworm-sysroot" && tar -xf /srv/bookworm-sysroot.tar -C "$1/opt/xynoos-bookworm-sysroot"' \
   trixie /srv/trixie-amd64.tar "$snapshot" \
   "deb [check-valid-until=no] $snapshot trixie-updates main" \

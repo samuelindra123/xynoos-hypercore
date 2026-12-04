@@ -25,14 +25,17 @@ Cargo, GPU library or systemd is required at runtime. The optional build feature
 
 The source uses `Option::is_none_or` (Rust 1.82). Locked dependencies declare
 requirements at or below that level. Rust 1.82 tests and release builds passed in
-CI and the manifests declare it. Trixie's packaged 1.85.1 passes the clean source
-build; Bookworm's 1.63 cannot compile this source or parse the v4 lockfile. The
-binary is linked against a separately pinned Bookworm amd64 libc sysroot while
-the compiler and packaging tools remain in the isolated Trixie build root. The
-Bookworm lifecycle executes the extracted and installed binaries on Bookworm,
-so an incompatible GLIBC symbol requirement fails the job. Do not replace the
-system compiler or install rustup on the target desktop. CI also validates the
-1.100.0 toolchain; the signed release workflow is untouched.
+CI and the manifests declare it. Bookworm's packaged Rust 1.63 cannot compile
+this source or parse the v4 lockfile. A prior Trixie 1.85.1 package build passed
+on Trixie but its executable had weak `pidfd_spawnp` and `pidfd_getpid` references
+to `GLIBC_2.39`, so it could not run on Bookworm. The package job now injects the
+exact upstream Rust 1.82.0 toolchain into the isolated Trixie build root and
+links against a separately pinned Bookworm amd64 libc sysroot. CI records both
+input digests and executes the extracted and installed binary on Bookworm. This
+compatibility correction remains unqualified until the current-head Bookworm
+lifecycle passes. Do not replace the system compiler or install rustup on the
+target desktop. CI also validates the 1.100.0 toolchain; the signed release
+workflow is untouched.
 
 Sources: [Trixie rustc](https://packages.debian.org/trixie/rustc),
 [Bookworm rustc](https://packages.debian.org/bookworm/rustc),
@@ -62,13 +65,15 @@ The 15 registry crates have MIT alternatives, with Unicode-3.0 additionally
 required for unicode-ident. The generator copies all LICENSE/COPYING/NOTICE/
 COPYRIGHT files, records authors, versions, checksums and declared licenses, and
 refuses unknown licenses or sources. It appends complete MIT license text per crate
-to Debian copyright, adding Unicode terms where required. Those notices and the compiler's standard
-library copyright are installed. Project code is GPL-3.0-only. `Built-Using`
-records the Rust source package version. Retain the matching Debian compiler
-source when redistributing; the snapshot identifies it. Vendoring is an upstream
-choice for exact dependency preservation, not a claim of Debian archive compliance.
-Debian archive inclusion would need a separate review and typically packaged Rust
-dependencies through dh-cargo. No cargo-deb or third-party build plugin is needed.
+to Debian copyright, adding Unicode terms where required. Those notices and the
+Rust standard-library license notice are installed. Project code is GPL-3.0-only.
+The package uses the upstream Rust toolchain distribution, so it does not emit a
+Debian `Built-Using` reference to an unrelated Trixie rustc source package. This
+is an upstream developer package, not a claim of Debian archive compliance.
+Debian archive inclusion would need a separate source and license review and
+typically packaged Rust dependencies through dh-cargo. Vendoring is an upstream
+choice for exact dependency preservation. No cargo-deb or third-party build
+plugin is needed.
 
 ## Isolated CI build
 
@@ -83,13 +88,15 @@ be deliberately refreshed for security updates; it is not a runtime repository.
 
 `mmdebstrap` creates a pinned Bookworm libc sysroot and a clean Trixie build
 tarball. The sysroot package list and archive checksum are retained in the
-artifact manifest. sbuild unshare extracts the combined Trixie root independently
-twice, builds with networking disabled, an empty package-local CARGO_HOME,
-`--frozen`, generic x86-64 flags, remapped source paths and no incremental cache.
-The target linker uses the Bookworm sysroot; build scripts and packaging tools
-run in the Trixie build environment. `dpkg-buildpackage` derives SOURCE_DATE_EPOCH
-from changelog. The Git timestamp is recorded separately. No developer HOME,
-native CPU flags or host compiler is used.
+artifact manifest. The exact Rust 1.82.0 upstream toolchain is archived with
+normalized metadata, mounted into each sbuild root, and identified by its
+version output and SHA-256. sbuild unshare extracts the combined Trixie root
+independently twice, builds with networking disabled, an empty package-local
+CARGO_HOME, `--frozen`, generic x86-64 flags, remapped source paths and no
+incremental cache. The target linker uses the Bookworm sysroot; build scripts
+and packaging tools run in the Trixie build environment. `dpkg-buildpackage`
+derives SOURCE_DATE_EPOCH from changelog. The Git timestamp is recorded
+separately. No developer HOME, native CPU flags or host compiler is used.
 
 The CI container runs these commands through the checked-in script:
 

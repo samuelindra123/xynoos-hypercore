@@ -40,14 +40,20 @@ def main():
     report["runtime_abi_sysroot"] = {
         "distribution": "Debian Bookworm",
         "packages": (out / "bookworm-sysroot-packages.txt").read_text().splitlines(),
-        "archive_sha256": (out / "bookworm-sysroot.sha256").read_text().split()[0],
+        "archive_sha256": (out / "bookworm-sysroot.sha256").read_text().strip(),
+    }
+    report["package_toolchain"] = {
+        "version": report["source"]["package_toolchain"],
+        "version_output": (out / "package-toolchain-version.txt").read_text().strip(),
+        "archive_sha256": (out / "package-toolchain.sha256").read_text().strip(),
     }
     (out / "provenance.json").write_text(json.dumps(report, indent=2) + "\n")
     # Do not include the unpacked source tree or logs in the release-like manifest.
     paths = sorted(p for directory in ("first", "second", "source") for p in (out / directory).iterdir()
                    if p.is_file() and p.suffix in {".deb", ".buildinfo", ".changes", ".dsc", ".xz"})
     paths += [out / "provenance.json", out / "build-root.sha256", out / "bootstrap-packages.txt",
-              out / "bookworm-sysroot-packages.txt", out / "bookworm-sysroot.sha256", out / "elf.txt"]
+              out / "bookworm-sysroot-packages.txt", out / "bookworm-sysroot.sha256",
+              out / "package-toolchain-version.txt", out / "package-toolchain.sha256", out / "elf.txt"]
     (out / "SHA256SUMS").write_text("".join(
         hashlib.sha256(p.read_bytes()).hexdigest() + "  " + str(p.relative_to(out)) + "\n" for p in paths))
     subprocess.run(["sha256sum", "-c", "SHA256SUMS"], cwd=out, check=True)

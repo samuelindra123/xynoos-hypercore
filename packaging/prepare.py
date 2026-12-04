@@ -93,6 +93,7 @@ def main():
     (tree / "packaging/THIRD_PARTY_NOTICES").write_text("".join(notices))
     source = {"commit": commit, "source_date_epoch": epoch, "upstream_version": cargo["package"]["version"],
               "debian_upstream_version": version, "target": "x86_64-unknown-linux-gnu",
+              "package_toolchain": "1.82.0",
               "runtime_abi_sysroot": "debian-bookworm-amd64",
               "cargo_lock_sha256": hashlib.sha256(lock_before).hexdigest(),
               "repository": "https://github.com/samuelindra123/xynoos-hypercore"}
