@@ -19,7 +19,9 @@ fn test_runtime_authorization_contract_lifecycle() {
 
     let now_ms = 1_000_000u64;
     let mut auth =
-        RuntimeAuthorizationContract::new("operator", "test-plan-fingerprint", now_ms, 300_000);
+        RuntimeAuthorizationContract::new("operator", "test-plan-fingerprint", now_ms, 300_000)
+            .with_exact_target_identity("/sys/fs/cgroup/xynoos.slice")
+            .unwrap();
 
     // Target identity matching
     assert!(auth.is_target_allowed("/sys/fs/cgroup/xynoos.slice"));

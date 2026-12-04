@@ -223,6 +223,11 @@ fn test_milestone_q_cgroup_recreation_inode_mismatch_fails_closed() {
 
     // Inode mismatch must be marked Invalidated fail-closed
     assert_eq!(report.outcome, RecoveryOutcome::Invalidated);
+    let unresolved = DurableInterventionLedger::load(&ledger_path)
+        .expect("unresolved ledger remains readable")
+        .expect("unresolved ledger must be preserved for owner recovery");
+    assert_eq!(unresolved.records.len(), 1);
+    assert_eq!(unresolved.records[0].status, LeasePhase::Invalidated);
 
     let _ = fs::remove_dir_all(&base);
 }

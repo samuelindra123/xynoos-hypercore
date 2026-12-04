@@ -132,15 +132,15 @@ fn test_service_adapter_openrc_lifecycle_in_fixture() {
 }
 
 #[test]
-fn test_wildcard_scope_enforcement_and_traversal_rejection() {
-    let mut auth = RuntimeAuthorizationContract {
-        allowed_target_identities: vec!["xynoos/*".into(), "user.slice/*".into()],
-        ..Default::default()
-    };
+fn test_runtime_target_requires_exact_identity_and_rejects_traversal() {
+    let mut auth = RuntimeAuthorizationContract::new("operator", "test-plan", 1, 60_000)
+        .with_exact_target_identity("xynoos/session-1")
+        .unwrap();
 
-    // Permitted valid targets
     assert!(auth.is_target_allowed("xynoos/session-1"));
-    assert!(auth.is_target_allowed("user.slice/user-1000.slice"));
+    assert!(!auth.is_target_allowed("xynoos/session-2"));
+    assert!(!auth.is_target_allowed("user.slice/user-1000.slice"));
+    assert!(!auth.is_target_allowed("xynoos/*"));
 
     // Path traversal attacks must be rejected
     assert!(!auth.is_target_allowed("xynoos/../system.slice"));

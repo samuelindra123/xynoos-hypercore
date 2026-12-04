@@ -1,6 +1,6 @@
 # Owner setup: signed experimental Debian distribution
 
-Status: **BLOCKED** until [#36](https://github.com/samuelindra123/xynoos-hypercore/issues/36) is satisfied. No production archive key/fingerprint or Debian prerelease is currently claimed. Never substitute the standalone Ed25519 key. The source/publisher PR must be reviewed and merged normally before dispatching publication from main.
+Status (read back 2026-12-05): **The signed public Preview.3 archive is verified. Preview.4 publication and public-source installation acceptance remain OWNER_GATED/BLOCKED.** Never substitute the standalone Ed25519 key. Do not dispatch a new publication until the exact source commit, package version, and checksum have been reviewed and explicitly approved.
 
 ## Dedicated OpenPGP identity
 
@@ -22,7 +22,7 @@ The protected workflows now run `repository/check_signing_key.py` after import. 
 
 ## GitHub configuration
 
-**Current GitHub configuration (2026-11-17):** environment `apt-preview` has been created. Its custom deployment branch policy permits only `main`, and its required reviewer is the sole repository owner/collaborator (`samuelindra123`). Self-review prevention is disabled because there is no second collaborator; do not represent this as independent review. No signing secrets or public fingerprint are configured. Repository-level immutable releases are enabled and read back as enabled. The repository variable `XYNOOS_APT_IMMUTABLE_RELEASES=enabled` is set only after that check; publication fails closed if the variable is absent. The release workflow uploads as a draft, verifies all asset bytes, then publishes and requires GitHub read-back `immutable=true`. Existing standalone previews remain untouched and currently report `immutable=false`. PR validation receives no signing secrets.
+**Current GitHub configuration (read back 2026-12-05):** environment `apt-preview` exists, its custom deployment branch policy permits only `main`, and its deployment reviewer is the repository owner (`samuelindra123`). The environment has secrets named `XYNOOS_APT_PRIVATE_KEY` and `XYNOOS_APT_PASSPHRASE`; only their names/existence metadata were inspected, never their values. The repository variable `XYNOOS_APT_FINGERPRINT` is `494518E0726F9C019CFE091ECC02D315D84DD76E`. `XYNOOS_APT_IMMUTABLE_RELEASES=enabled` is also present. The public archive verifier independently validated the public key fingerprint, `InRelease` and `Release.gpg` signatures, index hashes, and retained package hashes. The current public Debian package is Preview.3; this does not establish Preview.4 publication or a public-source installation. PR validation receives no signing secrets.
 
 | Name | Scope | Purpose |
 | --- | --- | --- |
@@ -35,15 +35,15 @@ Use GitHub's secret form or `gh secret set XYNOOS_APT_PRIVATE_KEY --env apt-prev
 
 Keep Pages source **GitHub Actions**. The existing github-pages environment is used by the one combined Studio/APT deployment. Publication needs scoped GITHUB_TOKEN contents:write for immutable releases and the append-only **distribution/apt-history** branch. If a ruleset requires PRs on that branch, use the normal required PR process; do not add bypasses. Never relax protection on main. Attestation jobs use contents:read, id-token:write, attestations:write; publication additionally reads attestations. No registry/packages permission is required.
 
-As of 2026-11-17, `main` has active branch protection: PR required, one approval required after the last push, required current validation checks, stale review dismissal, conversation resolution, admin enforcement, and force-push/deletion disabled. Active repository rulesets protect `debian/*` tags from update/deletion and `distribution/apt-history` from non-fast-forward/deletion; both have no bypass actors. Preserve these settings. The remaining human review action is to obtain an independent security reviewer and the required PR #40 approval; this internal assessment does not satisfy either requirement.
+As read back on 2026-12-05, `main` protection requires a PR, the eight strict status contexts (`validate`, `archive`, Rust 1.82.0, Rust 1.100.0, clean Trixie sbuild/reproducibility, Bookworm lifecycle, Trixie lifecycle, signed APT lifecycle), conversation resolution, and admin enforcement; force-push and branch deletion are disabled. The API currently reports zero required approving reviews. Follow normal PR review and merge operations; never bypass protection. Active tag/history protections must remain enabled and unchanged.
 
 Do not disable repository immutable releases or change the `XYNOOS_APT_IMMUTABLE_RELEASES` gate. Do not add Actions or maintainers as protection bypasses. Workflow checks reject routine duplicate-version/tag writes and use normal fast-forward pushes, but repository code cannot prevent an owner/admin from changing repository settings. Include these controls in the periodic archive recovery/retention review tracked by [#43](https://github.com/samuelindra123/xynoos-hypercore/issues/43).
 
 Stable is intentionally **not enabled**. A later stable channel must have its own protected environment, signing identity/approval policy, suite metadata and acceptance checks; the preview workflow hard-rejects stable versions. Do not repurpose preview as stable.
 
-## First publication
+## Next immutable publication
 
-Wait for exact-main CLI, Debian and archive validation to pass. Read current main SHA and `debian/changelog` version; dispatch **Publish signed Debian preview** (`apt-publish.yml`) on main with those exact `source_sha` and `version` inputs. The SHA must equal the workflow source SHA: attestations cannot identify one commit while the package builds another. The source must be a normal main PR merge, with current required source CI passing.
+Preview.3 is already published and its public signature/hash chain is verified. Never rerun its publication or replace its bytes. For a later candidate, wait for exact-main CLI, Debian and archive validation to pass. Read current main SHA and `debian/changelog` version; dispatch **Publish signed Debian preview** (`apt-publish.yml`) on main with those exact `source_sha` and `version` inputs only after explicit approval of that exact candidate. The SHA must equal the workflow source SHA: attestations cannot identify one commit while the package builds another. The source must be a normal main PR merge, with current required source CI passing.
 
 The workflow reuses clean pinned Debian builds, reproducibility and lifecycle tests; attests every release subject; independently verifies those attestations; imports secrets only into temporary GNUPGHOME; validates/signs history; tests APT in a disposable Debian container; creates a new prerelease/tag; pushes public signed history normally; and deploys combined Pages. A missing key, passphrase, fingerprint, signature, dependency, attestation or check fails publication. No unsigned fallback is allowed.
 
@@ -71,10 +71,9 @@ See [#37](https://github.com/samuelindra123/xynoos-hypercore/issues/37). If the 
 
 ## Owner actions still required
 
-1. Arrange an independent security review and provide the required human approval on PR #40 after reviewing its exact current head and checks.
-2. Review the existing `apt-preview` environment’s `main`-only deployment policy and owner approval gate; add a second authorized reviewer if available.
-3. Configure the approved dedicated OpenPGP signing-subkey export and passphrase as environment secrets, and set the independently verified full public fingerprint as the repository variable. Never send private key material or passphrases in chat, issues, or commits.
-4. After merge, run the exact-main publication workflow; verify signatures, package indexes, hashes, public HTTP read-back, and installation before advertising APT commands.
-5. Initialize the GitHub Wiki by saving its first Home page, then publish the maintained sources and verify public pages.
+1. Review and explicitly approve the exact Preview.4 source commit, package version, and expected artifact checksum before dispatching any public publication workflow.
+2. Preserve the `apt-preview` main-only deployment policy and owner review gate. Add another authorized reviewer only through normal GitHub administration if one is available.
+3. After an approved publication, independently read back the new signature, fingerprint, package indexes, hashes, public HTTP bytes, and public-source installation before advertising APT commands.
+4. Initialize the GitHub Wiki by saving its first Home page, then publish the maintained sources and verify public pages.
 
 Repository branch protection and tag/history rulesets above are already configured and independently read back. Do not weaken them to perform these actions.

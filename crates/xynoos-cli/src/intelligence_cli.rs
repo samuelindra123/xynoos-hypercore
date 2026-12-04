@@ -777,6 +777,7 @@ pub fn runtime_command(args: &[String]) -> Result<(), Box<dyn Error>> {
     match subcmd {
         Some("status") => {
             let auth = RuntimeAuthorizationContract::load_from(&auth_path).unwrap_or_default();
+            let has_exact_target_binding = auth.has_exact_target_binding();
             let pid_path = PathBuf::from("/run/xynoos/hypercore.pid");
             let is_running = pid_path.exists();
             let mut scheduler =
@@ -798,6 +799,7 @@ pub fn runtime_command(args: &[String]) -> Result<(), Box<dyn Error>> {
                         "revocation_reason": auth.revocation_reason,
                         "allowed_scopes": auth.allowed_scopes,
                         "allowed_controls": auth.allowed_controls,
+                        "has_exact_target_binding": has_exact_target_binding,
                         "max_intervention_duration_secs": auth.max_intervention_duration_secs,
                         "expires_at_unix_ms": auth.expires_at_unix_ms,
                     },
@@ -845,12 +847,16 @@ pub fn runtime_command(args: &[String]) -> Result<(), Box<dyn Error>> {
                 "Runtime Auth Scope: {}",
                 if auth.is_revoked {
                     "REVOKED (emergency disabled)"
+                } else if !has_exact_target_binding {
+                    "NO EXACT TARGET (kernel mutations denied)"
                 } else {
-                    "Active & Bound"
+                    "EXACT TARGET BOUND (per-action safety gates still apply)"
                 }
             );
             if let Some(reason) = &auth.revocation_reason {
                 println!("  Revocation Info : {reason}");
+            } else if !has_exact_target_binding {
+                println!("  Authorization Note: this contract does not bind exactly one cgroup target.");
             }
             Ok(())
         }
@@ -950,7 +956,7 @@ pub fn runtime_command(args: &[String]) -> Result<(), Box<dyn Error>> {
                 let out = serde_json::json!({
                     "operation": "runtime_disable",
                     "status": "revoked",
-                    "message": "Runtime authorization successfully revoked; active interventions disabled.",
+                    "message": "Runtime authorization revoked; the daemon fails closed and reconciles any durable intervention state.",
                 });
                 println!("{}", serde_json::to_string_pretty(&out)?);
                 return Ok(());
@@ -962,7 +968,7 @@ pub fn runtime_command(args: &[String]) -> Result<(), Box<dyn Error>> {
             println!(
                 "The continuous daemon will decline all active interventions and revert leases."
             );
-            println!("To re-enable runtime management in the future, run: xynoos setup --auto --authorized");
+            println!("The guided setup command does not grant a runtime cgroup target. No supported exact-target runtime grant command is currently available.");
             Ok(())
         }
         Some("recover") => {

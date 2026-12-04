@@ -48,6 +48,8 @@ fn test_cli_runtime_status_json() {
     assert!(parsed.get("polling_tier").is_some());
     assert!(parsed.get("authorization").is_some());
     assert!(parsed.get("telemetry").is_some());
+    assert_eq!(parsed["authorization"]["is_revoked"], true);
+    assert_eq!(parsed["authorization"]["has_exact_target_binding"], false);
 
     let _ = fs::remove_dir_all(temp_dir);
 }
