@@ -26,8 +26,8 @@ use xynoos_linux_control::{
 use xynoos_pressureiq::{
     intelligence::Diagnosis,
     multi_resource::{
-        collect_multi_resource, diagnose_multi_resource, MultiResourceDiagnosis,
-        MultiResourceSnapshot,
+        collect_multi_resource, collect_multi_resource_with_source, diagnose_multi_resource,
+        MultiResourceDiagnosis, MultiResourceSnapshot,
     },
     system::SystemSnapshot,
 };
@@ -966,21 +966,53 @@ impl AuraDaemon {
         &mut self,
         multi: &MultiResourceDiagnosis,
         system_snapshot: Option<&SystemSnapshot>,
-        backend: Option<&mut B>,
+        mut backend: Option<&mut B>,
     ) -> Result<DaemonDiagnostics, String> {
+        let mut checked = multi.clone();
+        if self.config.mode == DaemonMode::Transactional
+            && self.config.cgroup_target.is_some()
+            && multi.memory_diagnosis.reliable
+            && multi.memory_pressure_reliable
+        {
+            let identity_matches = match (
+                self.config.cgroup_target.as_deref(),
+                multi.cgroup_identity.as_ref(),
+                backend.as_mut(),
+            ) {
+                (Some(configured), Some(observed), Some(backend)) => {
+                    observed.path.as_path() == configured
+                        && (**backend).identity().is_ok_and(|identity| {
+                            identity.device == observed.device && identity.inode == observed.inode
+                        })
+                }
+                _ => false,
+            };
+            if !identity_matches {
+                checked.memory_diagnosis.reliable = false;
+                checked.memory_diagnosis.limitations.push(
+                    "target telemetry identity does not match the pinned transaction backend"
+                        .into(),
+                );
+                checked.memory_pressure_reliable = false;
+                checked.limitations.push(
+                    "target telemetry identity does not match the pinned transaction backend"
+                        .into(),
+                );
+            }
+        }
         let raw_pressure =
-            crate::tiering::PressureBridge::evaluate_pressure(&multi.memory_diagnosis);
+            crate::tiering::PressureBridge::evaluate_pressure(&checked.memory_diagnosis);
         let multi_state = MultiResourceState::from_psi_percentages(
             raw_pressure,
-            multi.cpu_psi_some_10,
-            multi.io_psi_some_10,
-            multi.mem_available_bytes,
-            multi.memory_pressure_reliable,
+            checked.cpu_psi_some_10,
+            checked.io_psi_some_10,
+            checked.mem_available_bytes,
+            checked.memory_pressure_reliable,
         );
         self.last_cpu_pressure = Some(multi_state.cpu_pressure);
         self.last_io_pressure = Some(multi_state.io_pressure);
         self.step_inner(
-            &multi.memory_diagnosis,
+            &checked.memory_diagnosis,
             Some(&multi_state),
             system_snapshot,
             backend,
@@ -1130,9 +1162,9 @@ impl AuraDaemon {
                                                     };
                                                     if weakens_admin {
                                                         let msg = format!(
-                                                        "Declined kernel intervention: action {:?} would weaken pre-existing administrator configuration ({orig})",
-                                                        action
-                                                    );
+                                                            "Declined kernel intervention: action {:?} would weaken pre-existing administrator configuration ({orig})",
+                                                            action
+                                                        );
                                                         self.record_failure(msg);
                                                     } else {
                                                         let wrote_journal = self
@@ -1230,9 +1262,10 @@ impl AuraDaemon {
                                                                 Outcome::Conflict
                                                                 | Outcome::VerificationFailed => {
                                                                     let msg = format!(
-                                                                    "Kernel transaction ended with {:?}: {:?}",
-                                                                    report.outcome, report.events
-                                                                );
+                                                                        "Kernel transaction ended with {:?}: {:?}",
+                                                                        report.outcome,
+                                                                        report.events
+                                                                    );
                                                                     self.safety_guard
                                                                         .record_failure(&msg);
                                                                     self.record_failure(msg);
@@ -1240,9 +1273,10 @@ impl AuraDaemon {
                                                                 }
                                                                 Outcome::RollbackFailed => {
                                                                     let msg = format!(
-                                                                    "Kernel transaction ended with {:?}: {:?}",
-                                                                    report.outcome, report.events
-                                                                );
+                                                                        "Kernel transaction ended with {:?}: {:?}",
+                                                                        report.outcome,
+                                                                        report.events
+                                                                    );
                                                                     self.safety_guard
                                                                         .record_rollback_failure(
                                                                             &msg,
@@ -1384,12 +1418,12 @@ impl AuraDaemon {
                 return Err(
                     "Active interventions have no durable ledger; refusing unverified rollback"
                         .into(),
-                )
+                );
             }
             Err(error) => {
                 return Err(format!(
                     "Could not validate the active intervention ledger: {error}"
-                ))
+                ));
             }
         };
 
@@ -1536,7 +1570,11 @@ impl AuraDaemon {
             }
 
             let sys_snap = xynoos_pressureiq::system::collect_system();
-            let snap_now = collect_multi_resource(target_cgroup.as_deref());
+            let snap_now = if let Some(backend) = workload_backend.as_ref() {
+                collect_multi_resource_with_source(Path::new("/proc"), Some(backend))
+            } else {
+                collect_multi_resource(target_cgroup.as_deref())
+            };
             let now_inst = Instant::now();
             if let Some(ref prev) = prev_snap {
                 let multi_diag = diagnose_multi_resource(
@@ -1574,6 +1612,10 @@ impl AuraDaemon {
                 };
                 let multi_initial = MultiResourceDiagnosis {
                     memory_diagnosis: initial_diag,
+                    cgroup_identity: snap_now
+                        .cgroup_identity
+                        .as_ref()
+                        .and_then(|identity| identity.as_ref().ok().cloned()),
                     cpu_psi_some_10: snap_now.cpu_psi.as_ref().ok().map(|p| p.some.avg10),
                     cpu_psi_full_10: snap_now
                         .cpu_psi
@@ -1594,6 +1636,14 @@ impl AuraDaemon {
                         .as_ref()
                         .ok()
                         .copied(),
+                    cgroup_swap_current_bytes: snap_now.cgroup_swap_current.as_ref().ok().copied(),
+                    cgroup_swap_limit_bytes: snap_now
+                        .cgroup_swap_max
+                        .as_ref()
+                        .ok()
+                        .copied()
+                        .filter(|limit| *limit != u64::MAX),
+                    cgroup_memory_events_delta: None,
                     cpu_pressure_reliable: false,
                     io_pressure_reliable: false,
                     memory_pressure_reliable: false,
@@ -2122,6 +2172,7 @@ mod tests {
                 interval_seconds: Some(1.0),
                 reliable: false,
             },
+            cgroup_identity: None,
             cpu_psi_some_10: Some(0.0),
             cpu_psi_full_10: None,
             cpu_utilization_pct: Some(10.0),
@@ -2130,6 +2181,9 @@ mod tests {
             mem_available_bytes: Some(3 * 1024 * 1024 * 1024),
             mem_total_bytes: Some(4 * 1024 * 1024 * 1024),
             cgroup_memory_current_bytes: Some(64 * 1024 * 1024),
+            cgroup_swap_current_bytes: None,
+            cgroup_swap_limit_bytes: None,
+            cgroup_memory_events_delta: None,
             cpu_pressure_reliable: true,
             io_pressure_reliable: true,
             memory_pressure_reliable: false,
@@ -2155,6 +2209,31 @@ mod tests {
             .as_deref()
             .is_some_and(|error| error.contains("memory telemetry is incomplete or unreliable")));
         assert_eq!(output.cycles_failed, 1);
+
+        let mut mismatched = multi.clone();
+        mismatched.memory_diagnosis.reliable = true;
+        mismatched.memory_diagnosis.classes = vec!["normal".into()];
+        mismatched.memory_pressure_reliable = true;
+        mismatched.cgroup_identity = Some(xynoos_pressureiq::cgroup_pressure::CgroupIdentity {
+            path: PathBuf::from(target),
+            device: 9,
+            inode: 10,
+        });
+        let mut identity_backend = CountingBackend {
+            identity_calls: 0,
+            current_reads: 0,
+            writes: 0,
+        };
+        let output = daemon
+            .step_multi_resource(&mismatched, Some(&snapshot), Some(&mut identity_backend))
+            .unwrap();
+        assert_eq!(identity_backend.identity_calls, 1);
+        assert_eq!(identity_backend.current_reads, 0);
+        assert_eq!(identity_backend.writes, 0);
+        assert!(output.last_error.as_deref().is_some_and(|error| {
+            error.contains("memory telemetry is incomplete or unreliable")
+        }));
+        assert_eq!(output.cycles_failed, 2);
     }
 
     #[test]
@@ -2187,6 +2266,7 @@ mod tests {
                 interval_seconds: Some(1.0),
                 reliable: true,
             },
+            cgroup_identity: None,
             cpu_psi_some_10: Some(2.0),
             cpu_psi_full_10: None,
             cpu_utilization_pct: Some(15.0),
@@ -2195,6 +2275,9 @@ mod tests {
             mem_available_bytes: Some(256 * 1024 * 1024),
             mem_total_bytes: Some(4 * 1024 * 1024 * 1024),
             cgroup_memory_current_bytes: None,
+            cgroup_swap_current_bytes: None,
+            cgroup_swap_limit_bytes: None,
+            cgroup_memory_events_delta: None,
             cpu_pressure_reliable: true,
             io_pressure_reliable: true,
             memory_pressure_reliable: true,

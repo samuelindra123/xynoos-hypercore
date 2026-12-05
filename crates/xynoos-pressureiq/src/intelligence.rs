@@ -128,6 +128,28 @@ pub struct Diagnosis {
 }
 /// `age` must be measured by the caller; timestamps alone cannot establish freshness.
 pub fn diagnose(a: &Observation, b: &Observation, interval: Duration, age: Duration) -> Diagnosis {
+    diagnose_with_swap_counters(a, b, interval, age, true)
+}
+
+/// Diagnose target-cgroup telemetry. Cgroup v2 exposes swap occupancy but not per-cgroup
+/// swap-in/swap-out page counters, so their absence must remain explicit without invalidating
+/// otherwise complete cgroup PSI, capacity, and reclaim evidence.
+pub fn diagnose_cgroup(
+    a: &Observation,
+    b: &Observation,
+    interval: Duration,
+    age: Duration,
+) -> Diagnosis {
+    diagnose_with_swap_counters(a, b, interval, age, false)
+}
+
+fn diagnose_with_swap_counters(
+    a: &Observation,
+    b: &Observation,
+    interval: Duration,
+    age: Duration,
+    require_swap_counters: bool,
+) -> Diagnosis {
     let seconds = interval.as_secs_f64();
     let valid_interval = (0.1..=60.0).contains(&seconds);
     let valid_psi = [
@@ -252,8 +274,7 @@ pub fn diagnose(a: &Observation, b: &Observation, interval: Duration, age: Durat
     if d.available_pct.is_none()
         || b.memory_some_10.is_none()
         || rate("pgscan_direct").is_none()
-        || rate("pswpin").is_none()
-        || rate("pswpout").is_none()
+        || (require_swap_counters && (rate("pswpin").is_none() || rate("pswpout").is_none()))
     {
         d.reliable = false;
         d.limitations

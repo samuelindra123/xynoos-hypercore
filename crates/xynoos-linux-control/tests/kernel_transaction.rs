@@ -164,6 +164,38 @@ fn kernel_sustained_workload_lease_and_recreation_fail_closed() {
     writeln!(procs, "{}", child.id()).expect("move child into workload cgroup");
 
     let mut target = WorkloadCgroup::open(&wl_dir, true).expect("open WorkloadCgroup");
+    let backend_identity = target.identity().expect("verify workload identity");
+    let scoped = xynoos_pressureiq::multi_resource::collect_multi_resource_with_source(
+        Path::new("/proc"),
+        Some(&target),
+    );
+    let observed_identity = scoped
+        .cgroup_identity
+        .as_ref()
+        .expect("target identity present")
+        .as_ref()
+        .expect("target identity validated");
+    assert_eq!(&observed_identity.path, &wl_dir);
+    assert_eq!(observed_identity.device, backend_identity.device);
+    assert_eq!(observed_identity.inode, backend_identity.inode);
+    assert_eq!(
+        scoped.cgroup_memory_current.as_ref().unwrap(),
+        &target.read_current_bytes().unwrap()
+    );
+    assert!(scoped.cgroup_memory_stat.is_ok());
+    assert_eq!(
+        scoped.memory_obs.vm.as_ref(),
+        scoped.cgroup_memory_stat.as_ref().ok()
+    );
+    assert_eq!(
+        scoped.memory_obs.mem_total,
+        scoped
+            .cgroup_memory_max
+            .as_ref()
+            .ok()
+            .copied()
+            .filter(|max| *max > 0 && *max != u64::MAX)
+    );
     let sys = xynoos_pressureiq::system::collect_system();
     let orig_low = target.read_low().unwrap();
     let req_low = if orig_low == 4_194_304 {
