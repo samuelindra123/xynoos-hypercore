@@ -14,10 +14,12 @@ unattested CI artifact and must not be installed as a release candidate. The pub
 signed APT package remains Preview.3; Preview.4 has not been published.
 
 The package contains `/usr/bin/xynoos` and documentation. It does not contain
-`xynoosd`, a service unit, or package lifecycle hooks. `transactional` and
-`continuous-adaptive` are not approved physical deployment modes: a supported
-exact-target authorization flow and production-path effectiveness evidence are
-still missing. Stage J in the canonical runbook is **BLOCKED / DO NOT RUN**.
+`xynoosd`, a service unit, or package lifecycle hooks. The CLI rejects
+`continuous-adaptive` because the sustained production intervention path is not
+integrated or qualified. `transactional` remains a CLI mode but is not approved
+for physical deployment: a supported exact-target authorization flow and
+production-path effectiveness evidence are still missing. Stage J in the canonical
+runbook is **BLOCKED / DO NOT RUN**.
 
 Do not use commands from superseded copies of this guide. In particular, do not
 create cgroups under `/sys/fs/cgroup`, write control files directly, use force

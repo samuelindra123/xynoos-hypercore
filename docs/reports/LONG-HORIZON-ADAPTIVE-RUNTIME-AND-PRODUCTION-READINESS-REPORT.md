@@ -16,8 +16,9 @@ Host N5000 diperiksa hanya secara baca. Tidak ada `sudo`, instalasi, layanan, st
 
 - Checkpoint historis yang disebut pengguna adalah `798ad0a8fcd8a3a163746c7b6a64528a2548789f`.
 - Saat rekonsiliasi sesi ini, repository sudah lebih maju. `main` aktual di awal pekerjaan berada pada `a8338c588b92c3cca5e6945a0093b86a5670097d` (PR #149). Tidak ada rollback ke checkpoint historis.
-- Setelah PR #150, #151, dan #152, source aplikasi dan paket terakhir yang diverifikasi berada pada `9e6385db35a7c2065a9921702be8b47526f2b78e`. Semua workflow pascamerge pada commit itu selesai tanpa kegagalan; pemeriksaan utama ada di [status checks commit 9e6385d](https://github.com/samuelindra123/xynoos-hypercore/commit/9e6385db35a7c2065a9921702be8b47526f2b78e/checks).
-- Perubahan dalam PR #153 yang membawa laporan ini berisi dokumentasi/runbook dan audit workflow dokumentasi. Binary dan paket yang dibuktikan di bawah tetap berasal dari source `9e6385d`; laporan ini tidak mengklaim artefak dibangun dari commit dokumentasi yang lebih baru.
+- Source aplikasi dan paket yang diuji berada pada `9e6385db35a7c2065a9921702be8b47526f2b78e`. Semua workflow pascamerge pada commit itu selesai tanpa kegagalan; pemeriksaan utama ada di [status checks commit 9e6385d](https://github.com/samuelindra123/xynoos-hypercore/commit/9e6385db35a7c2065a9921702be8b47526f2b78e/checks).
+- PR #153 kemudian terintegrasi ke `main` pada `950d26dab3c61e23ed017a810bcb3d2730b2738a`; [seluruh required post-merge checks lulus](https://github.com/samuelindra123/xynoos-hypercore/commit/950d26dab3c61e23ed017a810bcb3d2730b2738a/checks). PR #153 hanya mengubah dokumentasi/runbook dan pemeriksaan dokumen, bukan binary aplikasi.
+- Lab terbaru berjalan pada PR head `96b5992c4ec428ba15999eac028088e62fd41646`; artifact merekam GitHub merge-ref `3f653d2715fb9e88ff073e5580e8128d4c10c965` dengan parent `9e6385d` dan PR head tersebut. Hasil itu menguji kode aplikasi yang sama dengan main `9e6385d`, disertai dokumentasi PR #153.
 
 ## B. Program dan tata kelola GitHub
 
@@ -29,10 +30,11 @@ PR berikut dibuat dari `main`, dibuka Ready for Review, lolos pemeriksaan head s
 | [#150](https://github.com/samuelindra123/xynoos-hypercore/pull/150) | Setup plan mempertahankan semua mode THP teramati tanpa bukti workload | Main `9d443cdb8dc230173d3ce1f23c8948878881b8fc` |
 | [#151](https://github.com/samuelindra123/xynoos-hypercore/pull/151) | Menghapus klaim efektivitas dari CI Milestone N yang memakai cost-model simulation | Main `6120d56c59333b34e62f15f99ab809aff6010a87` |
 | [#152](https://github.com/samuelindra123/xynoos-hypercore/pull/152) | Menghindari instalasi Chromium Snap-backed yang gagal pada HTTP 408; memakai Chrome runner nyata dan gagal tertutup bila tidak tersedia | Main `9e6385db35a7c2065a9921702be8b47526f2b78e` |
+| [#153](https://github.com/samuelindra123/xynoos-hypercore/pull/153) | Rekonsiliasi laporan distribusi, evidence fisik, runbook N5000 A–O, dan audit sumber Wiki | Main `950d26dab3c61e23ed017a810bcb3d2730b2738a` |
 
 CI real-workload sempat gagal setelah #151 karena Ubuntu mengarahkan paket `chromium` ke Snap dan Snapcraft mengembalikan HTTP 408. PR #152 menghilangkan jalur Snap tersebut. RC-1.1 empirical job pada head PR #152 kemudian lulus di [run 47448222280](https://github.com/samuelindra123/xynoos-hypercore/actions/runs/47448222280); post-merge main seluruh workflow kembali lulus.
 
-[PR #153](https://github.com/samuelindra123/xynoos-hypercore/pull/153) membawa rekonsiliasi dokumentasi, runbook fisik, laporan ini, dan audit CI untuk memastikan Stage A–O berasal dari runbook kanonis. Branch yang telah terintegrasi tidak dihapus.
+[PR #153](https://github.com/samuelindra123/xynoos-hypercore/pull/153) membawa rekonsiliasi dokumentasi, runbook fisik, laporan ini, dan audit CI untuk memastikan Stage A–O berasal dari runbook kanonis. PR itu telah squash-merged melalui protected PR dan required checks pascamerge pada `950d26d` lulus. Branch historis lain dibiarkan utuh.
 
 ## C. Rekonsiliasi bukti Preview.4 dan hasil historis
 
@@ -60,37 +62,45 @@ Klaim historis A–F, termasuk mediasi benchmark tertentu, tidak dipakai sebagai
 | 11. Upgrade/downgrade publik | **BLOCKED** | Hanya satu versi `.deb` publik; fixture test bukan dua release historis. |
 | 12. Distribusi lintas distro | **PARTIAL PASS** | Bookworm/Trixie amd64 lifecycle lulus. MX, Fedora, Arch, Alpine, Void, ARM, dan platform lain belum full-qualified. |
 | 13. Persiapan fisik | **PASS READ-ONLY / OWNER_GATED** | Host dibaca tanpa perubahan. Tahapan owner ada di runbook kanonis. |
-| 14. CLI/setup | **PARTIAL PASS** | Binary tepat-source lulus doctor, audit, plan, status, ObserveOnly dan Advisory rootless. Grant exact-target dan runtime adaptif produksi belum tersedia/qualified. |
+| 14. CLI/setup | **PARTIAL PASS** | Binary tepat-source lulus doctor, audit, plan, status, ObserveOnly dan Advisory rootless. Perubahan pendamping laporan ini menghapus alias continuous-adaptive yang menyesatkan dan menolaknya fail-closed; grant exact-target dan runtime adaptif produksi tetap belum tersedia/qualified. |
 
 ## E. Lab constrained-memory dan tekanan Linux nyata
 
-Bukti utama berasal dari [Milestone H job pada PR #152, run 47448222131](https://github.com/samuelindra123/xynoos-hypercore/actions/runs/47448222131). `lab_preflight.json` mengikat hasil ke merge-ref workflow `8b8662ae1a4beef6721a4114a3a385948ee6b482`, kernel Linux `7.0.0-1018-aws`, empat logical CPU, Google Chrome `158.0.8127.88`, dan GCC `13.3.0`.
+Bukti lab terbaru adalah [Milestone H run 47453574399 pada PR #153](https://github.com/samuelindra123/xynoos-hypercore/actions/runs/47453574399). Run tersebut memakai head PR `96b5992c4ec428ba15999eac028088e62fd41646`; `lab_preflight.json` mencatat merge-ref source `3f653d2715fb9e88ff073e5580e8128d4c10c965`, parent base `9e6385d`, kernel Linux `7.0.0-1018-aws`, empat logical CPU, Google Chrome `158.0.8127.88`, dan GCC `13.3.0`.
 
-Konfigurasi lab adalah workload cgroup v2 terdelegasi dengan `memory.max=402,653,184` byte (384 MiB) dan quota empat CPU. Worker mengalokasikan/menyentuh 368 MiB. **Ini bukan guest 4 GiB, bukan N5000, dan bukan representasi setara hardware laptop.**
+Laboratorium menjalankan workload di cgroup v2 terdelegasi dengan `memory.max=402,653,184` byte (384 MiB), quota empat CPU, serta worker yang mengalokasikan/menyentuh 368 MiB. **Ini bukan guest 4 GiB, bukan N5000, dan bukan representasi setara hardware laptop.**
 
-ZRAM aktif di runner, tetapi pada run ini keadaan yang dibaca adalah sekitar 3 GiB, kompresi LZO terpilih, prioritas -1, penggunaan awal 0 KiB. Itu bukan profil konvensional yang disetujui/diukur secara terkontrol (mis. konfigurasi B LZ4/priority/swappiness/page-cluster), dan penggunaan global tidak dapat diatribusikan dengan tepat ke trial workload. `conventional_tuning_profile_qualified=false`.
+Runner memiliki zram aktif 2 GiB, LZ4 terpilih, dan prioritas 100. `mm_stat` mencatat `mem_used_max=29,384,704` byte selama job. Profil konvensional lengkap tetap belum qualified: artifact menetapkan `conventional_tuning_profile_qualified=false` dan tidak memverifikasi keseluruhan state A/B termasuk tuning yang diperlukan. Keberadaan zram nyata memperbaiki observasi host sebelumnya, tetapi tidak menjadikan perbandingan A/B sah.
 
-Di 120 trial, artefak melaporkan:
+Lab menyelesaikan 120 trial: empat workload × enam kandidat × lima pengulangan. Artifact menunjukkan:
 
-- cgroup memory PSI some dan full nonzero pada 119/120;
+- cgroup memory PSI some nonzero pada 119/120 dan PSI full pada 119/120;
 - cgroup swap peak nonzero pada 119/120;
 - major page-fault delta nonzero pada 120/120;
-- reclaim (`pgscan`/`pgsteal`) pada 117/120;
-- OOM 0/120;
-- kontrol dan keanggotaan proses cgroup dibaca ulang pada 120/120;
-- DOM browser tervalidasi pada 30/30 trial browser; compile GCC selesai pada 60/60 trial compile/mixed; worker background selesai pada 120/120.
+- reclaim (`pgscan` atau `pgsteal`) pada 119/120;
+- cgroup OOM kill 0/120;
+- kontrol dan keanggotaan workload cgroup dibaca ulang;
+- DOM Chrome tervalidasi pada 30 trial; kompilasi GCC selesai pada 60 trial; background worker menyelesaikan semua 120 trial.
 
-Dengan demikian **tekanan memori Linux nyata memang terjadi di cgroup terdelegasi**. Data tersebut tidak membuktikan perilaku seluruh guest 4 GiB, tekanan fisik N5000, atau atribusi seluruh swap ke zram.
+Dengan demikian **tekanan memori Linux nyata memang terjadi di cgroup terdelegasi**. Swap peak dan high-water zram teramati selama job, tetapi keduanya tidak membuktikan guest penuh 4 GiB atau tekanan pada laptop N5000.
 
-### Hasil workload yang tidak boleh ditafsirkan sebagai gain
+### Hasil workload deskriptif, bukan estimasi efek
 
-Median browser startup+navigation lima trial: baseline B `391.62 ms`, benchmark lease lama `636.71 ms`, lease baru `718.07 ms`. Median compile lima trial: B `1578.15 ms`, lease lama `2072.57 ms`, lease baru `1791.40 ms`. Angka lease tampak lebih lambat, tetapi konfigurasi A/B tidak terverifikasi dan helper bukan daemon produksi; karena itu hasil ini **peringatan negatif yang tidak konklusif**, bukan perbandingan performance yang valid.
+Summary memberi median lima trial berikut untuk baseline label B dan kandidat lease transaksional baru. Angka dicantumkan agar evidence workload dapat ditelusuri, tetapi artifact menetapkan `configuration_comparison_valid=false`; karena itu tabel ini tidak menunjukkan dampak kausal HyperCore.
 
-Browser adalah Chrome headless nyata, bukan nilai simulasi. Ini bukan pengukuran display FPS. GCC menjalankan corpus compile nyata. Semua trial mempunyai hasil aplikasi yang terverifikasi, tetapi variasi kondisi dan validitas konfigurasi belum cukup untuk menyimpulkan HyperCore membantu atau merugikan sistem konvensional secara kausal.
+| Workload | Baseline B | Kandidat lease baru | Satuan |
+| --- | ---: | ---: | --- |
+| Chrome headless startup + navigation | 420.82 | 771.57 | ms |
+| Chrome task interaction | 0.50 | 0.60 | ms |
+| GCC compile terisolasi | 1600.30 | 1768.48 | ms |
+| Mixed workload: foreground task P95 | 1.345 | 1.014 | ms |
+| Mixed workload: GCC compile | 1706.12 | 1719.95 | ms |
+
+Chrome nyata dipakai, bukan nilai simulasi; pengujian headless tidak mengukur display FPS. GCC memakai corpus kompilasi nyata dengan output terverifikasi. Kandidat lease ini menggunakan benchmark helper, bukan daemon produksi, dan state A/B belum diverifikasi. Hasil yang terlihat lebih lambat atau lebih cepat karenanya **tidak boleh dinyatakan sebagai gain atau regresi yang disebabkan HyperCore**.
 
 ## F. Jalur intervensi dan closed loop
 
-Di 40 trial benchmark-lease, ada perubahan kontrol kernel cgroup yang terukur. Semua 40 menunjukkan readback mutasi dan pemulihan ke baseline. Artefak menyatakan:
+Di 40 trial benchmark-lease, ada perubahan kontrol kernel cgroup yang terukur. Semua 40 menunjukkan readback mutasi dan pemulihan ke baseline. Artefak run 47453574399 menyatakan:
 
 - `benchmark_lease_path_used=40/120`;
 - `benchmark_lease_mutation_readback_verified=40/40`;
@@ -101,7 +111,7 @@ Di 40 trial benchmark-lease, ada perubahan kontrol kernel cgroup yang terukur. S
 
 Ini **tidak** membuktikan daemon produksi menerima exact authorization, melakukan mutasi, menahan lease, membaca progress foreground/background, menilai efektivitas, menangani pencabutan, atau memulihkan setelah SIGKILL. Unit/integration CI menguji primitive transaksi dan recovery terisolasi, bukan pengganti pengujian daemon produksi.
 
-Audit source menemukan bahwa jalur transactional daemon menjalankan `transaction::run`, yaitu transaksi singkat yang diverifikasi lalu dipulihkan segera. `ContinuousCoordinator` memang dibuat dan dievaluasi tiap siklus, tetapi jalur produksi tidak memanggil `record_and_persist_intervention`; karena itu tidak ada sustained lease aktif untuk dinilai. API `SustainedLease` dan durable-ledger helpers belum dirangkai ke mode CLI continuous-adaptive. Daemon juga belum memiliki CLI yang membuat grant terikat ke satu target cgroup. Tekanan yang digunakan untuk memilih action dan menilai PSI berasal dari telemetry `/proc` global; PSI target cgroup belum menjadi dasar keputusan runtime. Mengubah threshold untuk memaksa aksi tidak aman dan tidak dilakukan.
+Audit source menemukan bahwa jalur transactional daemon menjalankan `transaction::run`, yaitu transaksi singkat yang diverifikasi lalu dipulihkan segera. `ContinuousCoordinator` memang dibuat dan dievaluasi tiap siklus, tetapi jalur produksi tidak memanggil `record_and_persist_intervention`; karena itu tidak ada sustained lease aktif untuk dinilai. API `SustainedLease` dan durable-ledger helpers belum dirangkai ke mode CLI continuous-adaptive. CLI sebelumnya menerima nama `continuous-adaptive` sebagai alias transactional dan `daemon --status` mengiklankannya sebagai supported. Perubahan kode pendamping laporan ini menolak nama itu dengan diagnostik eksplisit dan menghapusnya dari `supported_modes`; perubahan ini tidak mengimplementasikan adaptive path. Daemon juga belum memiliki CLI yang membuat grant terikat ke satu target cgroup. Tekanan yang digunakan untuk memilih action dan menilai PSI berasal dari telemetry `/proc` global; PSI target cgroup belum menjadi dasar keputusan runtime. Mengubah threshold untuk memaksa aksi tidak aman dan tidak dilakukan.
 
 ## G. Overhead runtime dan soak
 
@@ -117,9 +127,9 @@ Ini lulus target overhead idle yang diukur untuk runner tersebut. Ini bukan soak
 
 ## H. Security, recovery, dan batas aman
 
-Post-merge CI di `9e6385d` lulus strict Clippy/workspace checks, Bookworm/Trixie lifecycle, cgroup validation, crash recovery/SIGKILL hardening, authorization, production security, package reproducibility, dan APT fixture lifecycle. PR #151 memastikan cost-model simulation tidak lagi melewati acceptance performance.
+Post-merge checks pada `main` `950d26dab3c61e23ed017a810bcb3d2730b2738a` lulus; daftar seluruh exact-main check runs dapat dibaca di [commit checks](https://github.com/samuelindra123/xynoos-hypercore/commit/950d26dab3c61e23ed017a810bcb3d2730b2738a/checks). Hasil mencakup strict Clippy/workspace tests, Bookworm/Trixie lifecycle, cgroup validation, crash recovery/SIGKILL hardening, authorization, production security, package reproducibility, dan signed APT fixture lifecycle. PR #151 memastikan cost-model simulation tidak lagi melewati acceptance performance.
 
-Source mewajibkan target cgroup dan exact-target binding untuk runtime mutation; `WorkloadCgroup::open` menolak proses root serta memeriksa cgroup v2/ownership. Namun tidak tersedia supported CLI exact-target grant flow. Tidak ada klaim bahwa pemeriksaan inode sendiri menghapus seluruh TOCTOU/reuse risk atau bahwa mutasi beberapa file kernel bersifat atomik.
+Source mewajibkan target cgroup dan exact-target binding untuk runtime mutation; `WorkloadCgroup::open` menolak proses root serta memeriksa cgroup v2/ownership. Tidak tersedia supported CLI exact-target grant flow. Alias `continuous-adaptive` kini ditolak sampai jalur sustained yang lengkap tersedia dan qualified. Tidak ada klaim bahwa pemeriksaan inode sendiri menghapus seluruh TOCTOU/reuse risk atau bahwa mutasi beberapa file kernel bersifat atomik.
 
 ## I. Versi paket, reproducibility, dan provenance
 
@@ -184,20 +194,20 @@ Tidak ada stable 1.0 yang diterbitkan atau direkomendasikan.
 
 ## N. Jawaban eksplisit untuk 20 pertanyaan program
 
-1. **Final source aplikasi yang diuji:** `9e6385db35a7c2065a9921702be8b47526f2b78e`. PR #153 menambahkan dokumen dan audit dokumen; ia tidak mengubah binary yang dinilai.
-2. **Work package selesai:** WP0 rekonsiliasi; koreksi THP plan (#150); koreksi klaim simulasi (#151); koreksi instalasi browser CI (#152); verifikasi paket/CLI rootless; verifikasi signature APT Preview.3; persiapan runbook fisik. WP1–6 dan WP11–14 masih terbatas/terbuka sesuai tabel.
-3. **PR terintegrasi:** #150, #151, #152 pada iterasi ini; #149 sudah terintegrasi pada baseline awal iterasi. Nomor/commit tercantum di bagian B.
+1. **Source aplikasi terakhir yang qualified di artifact:** `9e6385db35a7c2065a9921702be8b47526f2b78e`. `main` sebelum perubahan companion PR laporan ini adalah `950d26dab3c61e23ed017a810bcb3d2730b2738a`; PR #153 tidak mengubah binary. Kode CLI fail-closed dalam branch laporan ini belum menjadi package candidate sampai PR-nya merge dan artifact exact-source baru dibangun.
+2. **Work package selesai:** WP0 rekonsiliasi; koreksi THP plan (#150); koreksi klaim simulasi (#151); koreksi instalasi browser CI (#152); verifikasi paket/CLI rootless; verifikasi signature APT Preview.3; persiapan runbook fisik dan staged owner plan. WP1–6 dan WP11–14 masih terbatas/terbuka sesuai tabel.
+3. **PR terintegrasi:** #150, #151, #152, #153 pada iterasi ini; #149 sudah terintegrasi pada baseline awal iterasi. Nomor/commit tercantum di bagian B.
 4. **Issue terbuka relevan:** #141, #36, #41, #42, #37, #20, #43, #44; juga #17, #22, #23 tetap open.
 5. **Apakah tekanan Linux memori nyata terjadi?** Ya, PSI, swap-peak, major faults, dan reclaim teramati di cgroup v2 384 MiB pada hosted Linux. Bukan guest 4 GiB atau N5000.
-6. **Apakah baseline zram konvensional yang sebanding terbentuk?** Tidak. Ada zram aktif, tetapi pada run terbaru LZO/priority -1, bukan profil B yang diverifikasi; A/B tidak terverifikasi.
+6. **Apakah baseline zram konvensional yang sebanding terbentuk?** Belum. Run terbaru merekam 2 GiB zram aktif dengan LZ4 terpilih dan priority 100 serta high-water pemakaian, tetapi seluruh profil konvensional A/B tidak lolos verifikasi (`conventional_tuning_profile_qualified=false`).
 7. **Apakah runtime produksi melakukan intervensi authorized?** Tidak ada bukti kualifikasi produksi. 40 intervensi helper benchmark bukan jalur daemon produksi.
 8. **Apakah mutasi kernel dibaca ulang?** Ya, 40/40 benchmark lease readback diverifikasi; production daemon readback tidak diuji sebagai kualifikasi.
 9. **Apakah semua intervensi sementara dipulihkan?** 40/40 benchmark lease kembali ke baseline. Tidak ada intervensi produksi/host fisik yang dijalankan.
 10. **Apakah foreground responsiveness meningkat?** Belum terbukti. Pengukuran tidak punya baseline A/B valid dan candidate E bukan production runtime.
-11. **Apakah background progress dipertahankan?** Seluruh worker selesai (120/120), tetapi compile candidate lease lebih lambat daripada B pada run ini. Tidak ada bukti bahwa production F menjaga throughput relatif.
+11. **Apakah background progress dipertahankan?** Seluruh worker selesai (120/120), tetapi median GCC compile kandidat lease baru (1768.48 ms terisolasi; 1719.95 ms mixed) lebih lambat daripada label B pada run ini (1600.30/1706.12 ms). Karena A/B tidak valid dan kandidat bukan runtime produksi, ini deskriptif dan tidak membuktikan efek relatif.
 12. **Apakah HyperCore mengungguli Linux konvensional?** Tidak ada bukti yang valid.
 13. **Overhead daemon terukur:** hosted low-pressure soak RSS 3,848–3,920 KiB (P95 3,920), PSS 2,191–2,263 KiB (P95 2,263), CPU 0.41s/900s (~0.0456% satu logical CPU), 5 FD stabil.
-14. **Kebijakan yang belum efektif/eksperimental:** continuous-adaptive production lease, per-target pressure policy, progress-aware closed-loop dan rollback masih belum qualified. THP preservation sekarang konservatif; tidak ada THP tweak tanpa bukti workload.
+14. **Kebijakan yang belum efektif/eksperimental:** sustained production lease, per-target pressure policy, progress-aware closed-loop dan rollback masih belum qualified; CLI kini menolak nama `continuous-adaptive` sampai path tersebut tersedia. THP preservation sekarang konservatif; tidak ada THP tweak tanpa bukti workload.
 15. **Reproducibility paket?** Ya dalam lingkup dua clean root/build path, source `9e6385d`, checksum `.deb` `c626b213…fd7b8`; tidak berarti signed/attested.
 16. **Signature APT produksi valid?** Ya untuk Preview.3 saat audit; Preview.4 belum diterbitkan sehingga belum mempunyai signature publik.
 17. **Public package upgrade/downgrade lengkap?** Tidak. Baru satu versi `.deb` publik; issue #41 menunggu versi kedua.
@@ -207,6 +217,6 @@ Tidak ada stable 1.0 yang diterbitkan atau direkomendasikan.
 
 ## O. Checkpoint dan tindakan berikutnya
 
-Checkpoint integrasi terakhir sebelum PR laporan ini: main `9e6385db35a7c2065a9921702be8b47526f2b78e`, semua post-merge workflow lulus. PR #153 membawa laporan/runbook dan koreksi dokumentasi. Tidak ada branch eksperimen baru atau perubahan kernel fisik.
+Checkpoint verified main sebelum perubahan pendamping laporan ini: `950d26dab3c61e23ed017a810bcb3d2730b2738a`, dengan seluruh required contexts dan post-merge workflows sukses. Lab terbaru `47453574399` membuktikan tekanan cgroup dan aktivitas zram tetapi tidak qualified A/B atau jalur daemon. Perubahan CLI di companion PR menjaga nama mode yang belum tersedia agar tidak tampak supported. Tidak ada perubahan kernel fisik. Tindakan berikutnya: merge perubahan CLI melalui PR normal setelah seluruh exact-head CI lulus; bangun candidate source baru melalui Actions; lanjutkan integrasi exact-target authorization/PSI/sustained lease sebagai engineering terpisah sebelum klaim adaptive effectiveness.
 
 Tindakan owner berikutnya, setelah PR dokumentasi terintegrasi: tinjau artefak dan checksum yang dibangun untuk exact `main` terkini, lalu putuskan apakah akan menyetujui publikasi Preview.4. Tanpa persetujuan atas source SHA, versi, checksum, signer, dan destination, workflow publikasi tidak boleh dijalankan. Jika Preview.4 disetujui dan diterbitkan, lanjutkan validasi public APT dua-versi (#41); penerimaan fisik N5000 tetap persetujuan terpisah (#42).
