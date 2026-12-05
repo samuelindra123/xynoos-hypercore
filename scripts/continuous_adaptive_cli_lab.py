@@ -20,6 +20,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 import benchmark_lab as lab
@@ -291,6 +292,87 @@ def ledger_matches(path, target_relative, changed_controls, target_inode):
     return bool(matching), matching
 
 
+def monitor_and_revoke(binary, target, original, target_relative, target_stat, state_dir, daemon_state, daemon, args):
+    deadline = time.monotonic() + args.runtime_deadline_seconds
+    observed = None
+    while time.monotonic() < deadline and daemon.poll() is None:
+        current = {control: lab.read_text(target / control) for control in original}
+        changed = [control for control in original if current[control] != original[control]]
+        if changed:
+            journal = read_json(daemon_state["journal"])
+            ledger_ok, ledger = ledger_matches(
+                daemon_state["ledger"], target_relative, changed, target_stat.st_ino
+            )
+            if journal and ledger_ok:
+                journal_action = journal.get("action", {})
+                journal_control = next((
+                    control_name for action_name, control_name in (
+                        ("MemoryLow", "memory.low"),
+                        ("MemoryHigh", "memory.high"),
+                        ("MemoryMax", "memory.max"),
+                    ) if action_name in journal_action
+                ), None)
+                journal_identity = journal.get("identity", {})
+                journal_matches = (
+                    journal.get("status") == "applied"
+                    and journal_identity.get("device") == target_stat.st_dev
+                    and journal_identity.get("inode") == target_stat.st_ino
+                    and journal_identity.get("control_inode") is not None
+                    and all(
+                        record.get("control_inode") == journal_identity.get("control_inode")
+                        for record in ledger
+                    )
+                    and journal_control in changed
+                )
+                if journal_matches:
+                    observed = {
+                        "control": journal_control,
+                        "value": current[journal_control],
+                        "controls": current,
+                        "journal": journal,
+                        "ledger_records": ledger,
+                        "observed_monotonic_s": time.monotonic(),
+                    }
+                    break
+        time.sleep(0.01)
+
+    if observed is None:
+        return {"observed": None, "disable": None, "revoked": False, "restored": False}
+
+    time.sleep(args.revocation_observation_seconds)
+    disable = cli_json(binary, ["runtime", "disable", "--state-dir", str(state_dir), "--json"])
+    authorization = read_json(state_dir / "authorization.json") or {}
+    revoked = disable["returncode"] == 0 and bool(authorization.get("is_revoked"))
+    restoration = None
+    restored = False
+    if revoked:
+        restore_deadline = time.monotonic() + args.restore_timeout_seconds
+        while time.monotonic() < restore_deadline and daemon.poll() is None:
+            current = {control: lab.read_text(target / control) for control in original}
+            journal_exists = Path(daemon_state["journal"]).exists()
+            ledger_path = Path(daemon_state["ledger"])
+            ledger = read_json(ledger_path)
+            ledger_empty = not ledger_path.exists() or (ledger is not None and ledger.get("records") == [])
+            controls_restored = all(current[name] == value for name, value in original.items())
+            if controls_restored and not journal_exists and ledger_empty:
+                restored = True
+                restoration = {
+                    "controls": current,
+                    "journal_absent": not journal_exists,
+                    "ledger_empty_or_absent": ledger_empty,
+                    "observed_monotonic_s": time.monotonic(),
+                }
+                break
+            time.sleep(0.01)
+    return {
+        "observed": observed,
+        "disable": disable,
+        "revoked": revoked,
+        "restored": restored,
+        "restoration": restoration,
+    }
+
+
 def summarize_browser(path):
     payload = read_json(path) or {}
     rows = payload.get("rows", [])
@@ -364,6 +446,8 @@ def run(args):
     target = fg = bg = None
     worker = daemon = browser_proc = None
     compiler_procs = []
+    monitor_thread = None
+    monitor_result = {}
     server = None
     log_handle = None
     daemon_log = output / "daemon.json"
@@ -490,6 +574,19 @@ def run(args):
             log_handle.flush()
             raise RuntimeError(f"continuous-adaptive daemon exited during startup: {lab.read_text(daemon_log)}")
 
+        def monitor_runtime():
+            try:
+                monitor_result.update(monitor_and_revoke(
+                    binary, target, original, target_relative, target_stat,
+                    state_dir, daemon_state, daemon, args,
+                ))
+            except Exception as exc:
+                monitor_result["error"] = f"{type(exc).__name__}: {exc}"
+
+        monitor_thread = threading.Thread(target=monitor_runtime, name="lease-readback", daemon=True)
+        monitor_thread.start()
+        result["mutation_monitor_started_monotonic_s"] = time.monotonic()
+
         browser_proc = lab.spawn_in_cgroup(fg, [sys.executable, str(helper), browser, browser_url, str(output), str(browser_rows), str(args.browser_iterations), str(args.browser_deadline_seconds)])
         result["browser_process_cgroup_verified"] = lab.process_is_in_cgroup(browser_proc.pid, fg)
         source_path = output / "compile_corpus.c"
@@ -519,47 +616,26 @@ def run(args):
             "all_outputs_identical": len({record["output_sha256"] for record in compiler_records if record["output_sha256"]}) == 1,
         }
 
-        applied_control = None
-        applied_value = None
+        monitor_thread.join(
+            args.runtime_deadline_seconds + args.revocation_observation_seconds
+            + args.restore_timeout_seconds + 5
+        )
+        if monitor_thread.is_alive():
+            raise RuntimeError("independent lease readback monitor exceeded its bounded deadline")
+        if monitor_result.get("error"):
+            raise RuntimeError(f"independent lease readback monitor failed: {monitor_result['error']}")
+        observed = monitor_result.get("observed")
+        applied_control = observed.get("control") if observed else None
+        applied_value = observed.get("value") if observed else None
         mutation_snapshot = None
-        deadline = time.monotonic() + args.runtime_deadline_seconds
-        while time.monotonic() < deadline and daemon.poll() is None:
-            current = {control: lab.read_text(target / control) for control in original}
-            changed = [control for control in original if current[control] != original[control]]
-            if changed:
-                journal = read_json(daemon_state["journal"])
-                ledger_ok, ledger = ledger_matches(daemon_state["ledger"], target_relative, changed, target_stat.st_ino)
-                if journal and ledger_ok:
-                    journal_action = journal.get("action", {})
-                    journal_control = next((
-                        control_name for action_name, control_name in (
-                            ("MemoryLow", "memory.low"),
-                            ("MemoryHigh", "memory.high"),
-                            ("MemoryMax", "memory.max"),
-                        ) if action_name in journal_action
-                    ), None)
-                    journal_matches = (
-                        journal.get("status") == "applied"
-                        and journal.get("identity", {}).get("device") == target_stat.st_dev
-                        and journal.get("identity", {}).get("inode") == target_stat.st_ino
-                        and journal.get("identity", {}).get("control_inode") is not None
-                        and all(
-                            record.get("control_inode") == journal.get("identity", {}).get("control_inode")
-                            for record in ledger
-                        )
-                        and journal_control in changed
-                    )
-                    if journal_matches:
-                        applied_control = journal_control
-                        applied_value = current[applied_control]
-                        mutation_snapshot = {
-                            "controls": current,
-                            "journal": journal,
-                            "ledger_records": ledger,
-                            "observed_monotonic_s": time.monotonic(),
-                        }
-                        break
-            time.sleep(0.05)
+        if observed:
+            mutation_snapshot = {
+                "controls": observed["controls"],
+                "journal": observed["journal"],
+                "ledger_records": observed["ledger_records"],
+                "observed_monotonic_s": observed["observed_monotonic_s"],
+            }
+        result["lease_monitor"] = monitor_result
 
         result["production_path_used"] = True
         result["kernel_mutation_observed"] = applied_control is not None
@@ -573,30 +649,19 @@ def run(args):
                 "journal_and_ledger": mutation_snapshot,
                 "time_to_apply_s": round(mutation_snapshot["observed_monotonic_s"] - started, 3),
             }
-            time.sleep(args.revocation_observation_seconds)
-
-        disable = cli_json(binary, ["runtime", "disable", "--state-dir", str(state_dir), "--json"])
+        disable = monitor_result.get("disable")
+        if disable is None:
+            disable = cli_json(binary, ["runtime", "disable", "--state-dir", str(state_dir), "--json"])
         result["disable"] = disable
         authorization = read_json(state_dir / "authorization.json") or {}
         result["authorization_revoked_readback"] = bool(authorization.get("is_revoked"))
-        if result["kernel_mutation_observed"] and result["authorization_revoked_readback"]:
-            restore_deadline = time.monotonic() + args.restore_timeout_seconds
-            while time.monotonic() < restore_deadline and daemon.poll() is None:
-                current = {control: lab.read_text(target / control) for control in original}
-                journal_exists = Path(daemon_state["journal"]).exists()
-                ledger_path = Path(daemon_state["ledger"])
-                ledger = read_json(ledger_path)
-                ledger_empty = not ledger_path.exists() or (ledger is not None and ledger.get("records") == [])
-                if current[applied_control] == original[applied_control] and not journal_exists and ledger_empty:
-                    result["revocation_restoration_verified"] = True
-                    result["restoration_readback"] = {
-                        "controls": current,
-                        "journal_absent": not journal_exists,
-                        "ledger_empty_or_absent": ledger_empty,
-                        "observed_monotonic_s": time.monotonic(),
-                    }
-                    break
-                time.sleep(0.05)
+        result["revocation_restoration_verified"] = (
+            result["kernel_mutation_observed"]
+            and result["authorization_revoked_readback"]
+            and bool(monitor_result.get("revoked"))
+            and bool(monitor_result.get("restored"))
+        )
+        result["restoration_readback"] = monitor_result.get("restoration")
 
         daemon_metrics_end = lab.parse_proc_metrics(daemon.pid) if daemon.poll() is None else None
         daemon_cpu_end = lab.process_cpu_runtimes_ns(daemon.pid) if daemon.poll() is None else None
@@ -716,15 +781,19 @@ def run(args):
             "background_worker": result.get("background_progress"),
         }
         applied_at = (result.get("intervention") or {}).get("journal_and_ledger", {}).get("observed_monotonic_s")
+        restored_at = (result.get("restoration_readback") or {}).get("observed_monotonic_s")
+        def progressed_during_lease(timestamp):
+            return applied_at is not None and restored_at is not None and applied_at <= timestamp <= restored_at
+
         result["workload_progress_during_intervention"] = {
-            "background_worker": bool(applied_at is not None and any(ts >= applied_at for ts in progress_monotonic)),
-            "browser_task_completion": bool(applied_at is not None and any(
-                row.get("completed_monotonic_s", 0) >= applied_at
+            "background_worker": bool(any(progressed_during_lease(ts) for ts in progress_monotonic)),
+            "browser_task_completion": bool(any(
+                progressed_during_lease(row.get("completed_monotonic_s", 0))
                 for row in result["workload_results"]["browser"]["rows"]
                 if row.get("status") == "ok"
             )),
-            "compiler_completion": bool(applied_at is not None and any(
-                record.get("completed_monotonic_s", 0) >= applied_at
+            "compiler_completion": bool(any(
+                progressed_during_lease(record.get("completed_monotonic_s", 0))
                 for record in compiler_records if record.get("returncode") == 0
             )),
         }
@@ -755,9 +824,12 @@ def run(args):
             and result["workload_results"]["browser"]["successful_iterations"] > 0
             and result["oom_events"] == 0
         )
-        if result["kernel_mutation_observed"] and result["revocation_restoration_verified"] and clean_workloads and result["actual_memory_pressure_verified"]:
+        disable_succeeded = result["disable"].get("returncode") == 0
+        if not disable_succeeded or not result["authorization_revoked_readback"]:
+            result["classification"] = "FAIL_AUTHORIZATION_REVOCATION"
+        elif result["kernel_mutation_observed"] and result["revocation_restoration_verified"] and clean_workloads and result["actual_memory_pressure_verified"]:
             result["classification"] = "PASS_FUNCTIONAL_PRODUCTION_PATH"
-        elif result["actual_memory_pressure_verified"] and result["production_path_used"] and not result["kernel_mutation_observed"]:
+        elif result["actual_memory_pressure_verified"] and result["production_path_used"] and not result["kernel_mutation_observed"] and clean_workloads:
             result["classification"] = "INCONCLUSIVE_NO_PRODUCTION_INTERVENTION"
         elif not result["actual_memory_pressure_verified"]:
             result["classification"] = "INCONCLUSIVE_PRESSURE_NOT_ESTABLISHED"
@@ -787,6 +859,11 @@ def run(args):
         if daemon is not None:
             stop_process(daemon)
             lab.ACTIVE_PROCESSES.discard(daemon)
+        if monitor_thread is not None and monitor_thread.is_alive():
+            monitor_thread.join(args.revocation_observation_seconds + 20)
+            if monitor_thread.is_alive():
+                result["cleanup_error"] = "lease readback monitor did not stop before disposable cgroup cleanup"
+                result["classification"] = "FAIL_MONITOR_CLEANUP"
         if log_handle is not None and not log_handle.closed:
             log_handle.flush()
             log_handle.close()
@@ -808,7 +885,7 @@ def main():
     parser.add_argument("--out-dir", required=True)
     parser.add_argument("--memory-mib", type=int, default=384)
     parser.add_argument("--worker-mib", type=int, default=320)
-    parser.add_argument("--max-cycles", type=int, default=100)
+    parser.add_argument("--max-cycles", type=int, default=200)
     parser.add_argument("--runtime-deadline-seconds", type=float, default=48)
     parser.add_argument("--restore-timeout-seconds", type=float, default=8)
     parser.add_argument("--revocation-observation-seconds", type=float, default=1.0)
