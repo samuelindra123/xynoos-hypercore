@@ -167,9 +167,9 @@ impl TelemetryScheduler {
         };
 
         // 3. PSI
-        let (psi_mem_some, psi_mem_full) = self.read_psi("memory");
-        let (psi_cpu_some, _) = self.read_psi("cpu");
-        let (psi_io_some, psi_io_full) = self.read_psi("io");
+        let (psi_mem_some, psi_mem_full) = self.read_psi("memory", cgroup_path);
+        let (psi_cpu_some, _) = self.read_psi("cpu", cgroup_path);
+        let (psi_io_some, psi_io_full) = self.read_psi("io", cgroup_path);
 
         // 4. CPU stat and utilization
         let (cur_busy, cur_total) = self.read_cpu_ticks();
@@ -365,8 +365,13 @@ impl TelemetryScheduler {
         (pswpin, pswpout, pgmajfault)
     }
 
-    fn read_psi(&self, kind: &str) -> (Option<f64>, Option<f64>) {
-        let path = self.proc_root.join(format!("pressure/{kind}"));
+    fn read_psi(&self, kind: &str, cgroup_path: Option<&Path>) -> (Option<f64>, Option<f64>) {
+        // A configured target must use its cgroup PSI. Missing target telemetry stays missing;
+        // silently substituting host-wide pressure would attribute unrelated work to the target.
+        let path = match cgroup_path {
+            Some(cgroup) => cgroup.join(format!("{kind}.pressure")),
+            None => self.proc_root.join(format!("pressure/{kind}")),
+        };
         let Ok(text) = fs::read_to_string(path) else {
             return (None, None);
         };
@@ -581,6 +586,62 @@ mod tests {
 
         assert_eq!(sample.cgroup_memory_current_bytes, Some(4096));
         assert_eq!(sample.cgroup_memory_events_high_delta, 3);
+        fs::remove_dir_all(cgroup).unwrap();
+    }
+
+    #[test]
+    fn target_psi_is_read_from_cgroup_and_never_falls_back_to_host_pressure() {
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let proc_root =
+            std::env::temp_dir().join(format!("xynoos-proc-psi-{}-{unique}", std::process::id()));
+        let cgroup =
+            std::env::temp_dir().join(format!("xynoos-cgroup-psi-{}-{unique}", std::process::id()));
+        fs::create_dir_all(proc_root.join("pressure")).unwrap();
+        fs::create_dir(&cgroup).unwrap();
+
+        let host_psi = "some avg10=91.00 avg60=90.00 avg300=89.00 total=9000\nfull avg10=81.00 avg60=80.00 avg300=79.00 total=8000\n";
+        for kind in ["memory", "cpu", "io"] {
+            fs::write(proc_root.join(format!("pressure/{kind}")), host_psi).unwrap();
+        }
+        fs::write(
+            cgroup.join("memory.pressure"),
+            "some avg10=2.50 avg60=2.00 avg300=1.00 total=250\nfull avg10=0.25 avg60=0.20 avg300=0.10 total=25\n",
+        )
+        .unwrap();
+        fs::write(
+            cgroup.join("cpu.pressure"),
+            "some avg10=5.50 avg60=5.00 avg300=4.00 total=550\n",
+        )
+        .unwrap();
+        fs::write(
+            cgroup.join("io.pressure"),
+            "some avg10=3.50 avg60=3.00 avg300=2.00 total=350\nfull avg10=0.35 avg60=0.30 avg300=0.20 total=35\n",
+        )
+        .unwrap();
+
+        let mut scheduler =
+            TelemetryScheduler::new(proc_root.clone(), PathBuf::from("/nonexistent-sys"), 1000);
+        let targeted = scheduler.collect_sample(Some(&cgroup));
+        assert_eq!(targeted.psi_memory_some_avg10, Some(2.5));
+        assert_eq!(targeted.psi_memory_full_avg10, Some(0.25));
+        assert_eq!(targeted.psi_cpu_some_avg10, Some(5.5));
+        assert_eq!(targeted.psi_io_some_avg10, Some(3.5));
+        assert_eq!(targeted.psi_io_full_avg10, Some(0.35));
+
+        fs::remove_file(cgroup.join("memory.pressure")).unwrap();
+        fs::remove_file(cgroup.join("cpu.pressure")).unwrap();
+        fs::remove_file(cgroup.join("io.pressure")).unwrap();
+        let missing_target = scheduler.collect_sample(Some(&cgroup));
+        assert_eq!(missing_target.psi_memory_some_avg10, None);
+        assert_eq!(missing_target.psi_memory_full_avg10, None);
+        assert_eq!(missing_target.psi_cpu_some_avg10, None);
+        assert_eq!(missing_target.psi_io_some_avg10, None);
+        assert_eq!(missing_target.psi_io_full_avg10, None);
+
+        fs::remove_dir_all(proc_root).unwrap();
         fs::remove_dir_all(cgroup).unwrap();
     }
 }

@@ -48,6 +48,20 @@ fn read_u64_cgroup_value(path: &Path) -> Result<u64, Error> {
     })
 }
 
+fn read_psi_resource(
+    proc_root: &Path,
+    cgroup_path: Option<&Path>,
+    resource: &str,
+) -> Result<Psi, Error> {
+    // When a target is configured, only its cgroup PSI describes that workload. Do not
+    // silently substitute host-wide /proc PSI when target telemetry is unavailable.
+    let path = match cgroup_path {
+        Some(cgroup) => cgroup.join(format!("{resource}.pressure")),
+        None => proc_root.join(format!("pressure/{resource}")),
+    };
+    read_bounded(&path).and_then(|text| parse_psi(&text))
+}
+
 /// Multi-resource point-in-time snapshot from read-only procfs/cgroupfs interfaces.
 #[derive(Debug, Clone)]
 pub struct MultiResourceSnapshot {
@@ -73,12 +87,9 @@ pub fn collect_multi_resource_from(
     let start = Instant::now();
     let memory_snap = crate::collect_from(proc_root);
 
-    let cpu_psi = read_bounded(&proc_root.join("pressure/cpu")).and_then(|s| parse_psi(&s));
-    let memory_psi = match &memory_snap.psi.result {
-        Ok(p) => Ok(p.clone()),
-        Err(e) => Err(e.clone()),
-    };
-    let io_psi = read_bounded(&proc_root.join("pressure/io")).and_then(|s| parse_psi(&s));
+    let cpu_psi = read_psi_resource(proc_root, cgroup_path, "cpu");
+    let memory_psi = read_psi_resource(proc_root, cgroup_path, "memory");
+    let io_psi = read_psi_resource(proc_root, cgroup_path, "io");
     let cpu = read_bounded(&proc_root.join("stat")).and_then(|s| parse_cpu(&s));
 
     let mem = memory_snap.mem.result.as_ref().ok();
@@ -101,7 +112,13 @@ pub fn collect_multi_resource_from(
             .ok()
             .and_then(|p| p.full.as_ref().map(|f| f.avg10)),
         io_some_10: io_psi.as_ref().ok().map(|p| p.some.avg10),
-        vm: memory_snap.vm.result.ok().map(|v| v.counters),
+        // vmstat counters are host-wide. They cannot safely explain a target cgroup's
+        // pressure, so omit them until cgroup-scoped reclaim counters are collected.
+        vm: if cgroup_path.is_some() {
+            None
+        } else {
+            memory_snap.vm.result.ok().map(|v| v.counters)
+        },
         disks: None,
         zram: None,
     };
@@ -180,7 +197,20 @@ pub fn diagnose_multi_resource(
         .checked_duration_since(curr.monotonic)
         .unwrap_or(Duration::MAX);
 
-    let memory_diagnosis = diagnose(&prev.memory_obs, &curr.memory_obs, interval, age);
+    let mut memory_diagnosis = diagnose(&prev.memory_obs, &curr.memory_obs, interval, age);
+    let same_cgroup_scope = prev.cgroup_path == curr.cgroup_path;
+    if !same_cgroup_scope {
+        memory_diagnosis.reliable = false;
+        memory_diagnosis
+            .limitations
+            .push("cgroup target changed between observations".into());
+    }
+    if curr.cgroup_path.is_some() {
+        memory_diagnosis.reliable = false;
+        memory_diagnosis.limitations.push(
+            "target PSI is available, but host-wide memory capacity and cgroup reclaim evidence are not sufficient for a target-scoped adaptive diagnosis".into(),
+        );
+    }
     let mut limitations = memory_diagnosis.limitations.clone();
 
     let stale_or_slow = age > max_age || curr.collection_ms > 5000 || interval.is_zero();
@@ -245,9 +275,11 @@ pub fn diagnose_multi_resource(
         _ => None,
     };
 
-    let cpu_pressure_reliable =
-        !stale_or_slow && (cpu_psi_some_10.is_some() || cpu_utilization_pct.is_some());
-    let io_pressure_reliable = !stale_or_slow && io_psi_some_10.is_some();
+    let cpu_pressure_reliable = !stale_or_slow
+        && same_cgroup_scope
+        && (cpu_psi_some_10.is_some()
+            || (curr.cgroup_path.is_none() && cpu_utilization_pct.is_some()));
+    let io_pressure_reliable = !stale_or_slow && same_cgroup_scope && io_psi_some_10.is_some();
     let memory_pressure_reliable =
         !stale_or_slow && memory_diagnosis.reliable && mem_available_bytes.is_some();
 
@@ -378,5 +410,120 @@ mod tests {
         assert_eq!(diag.mem_available_bytes, Some(1024000 * 1024));
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn target_cgroup_psi_is_exact_scoped_and_missing_target_never_uses_host_fallback() {
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let proc_root = std::env::temp_dir().join(format!(
+            "xynoos_piq_target_proc_{}_{unique}",
+            std::process::id()
+        ));
+        let cgroup = std::env::temp_dir().join(format!(
+            "xynoos_piq_target_cgroup_{}_{unique}",
+            std::process::id()
+        ));
+        fs::create_dir_all(proc_root.join("pressure")).unwrap();
+        fs::create_dir(&cgroup).unwrap();
+
+        let host_psi = "some avg10=91.00 avg60=90.00 avg300=89.00 total=9000\nfull avg10=81.00 avg60=80.00 avg300=79.00 total=8000\n";
+        for kind in ["memory", "cpu", "io"] {
+            fs::write(proc_root.join(format!("pressure/{kind}")), host_psi).unwrap();
+        }
+        fs::write(
+            proc_root.join("meminfo"),
+            "MemTotal: 4096000 kB\nMemAvailable: 1024000 kB\nSwapTotal: 1048576 kB\nSwapFree: 524288 kB\n",
+        )
+        .unwrap();
+        fs::write(
+            proc_root.join("vmstat"),
+            "pgfault 100\npgmajfault 1\npswpin 0\npswpout 0\npgscan_direct 0\npgsteal_direct 0\npgscan_kswapd 0\npgsteal_kswapd 0\n",
+        )
+        .unwrap();
+        fs::write(
+            proc_root.join("stat"),
+            "cpu 100 0 0 100 0 0 0 0 0 0\ncpu0 100 0 0 100 0 0 0 0 0 0\n",
+        )
+        .unwrap();
+        fs::write(cgroup.join("memory.current"), "2048\n").unwrap();
+        fs::write(cgroup.join("memory.low"), "0\n").unwrap();
+        fs::write(cgroup.join("memory.high"), "8192\n").unwrap();
+        fs::write(
+            cgroup.join("memory.pressure"),
+            "some avg10=2.50 avg60=2.00 avg300=1.00 total=250\nfull avg10=0.25 avg60=0.20 avg300=0.10 total=25\n",
+        )
+        .unwrap();
+        fs::write(
+            cgroup.join("cpu.pressure"),
+            "some avg10=5.50 avg60=5.00 avg300=4.00 total=550\n",
+        )
+        .unwrap();
+        fs::write(
+            cgroup.join("io.pressure"),
+            "some avg10=3.50 avg60=3.00 avg300=2.00 total=350\nfull avg10=0.35 avg60=0.30 avg300=0.20 total=35\n",
+        )
+        .unwrap();
+
+        let first = collect_multi_resource_from(&proc_root, Some(&cgroup));
+        assert_eq!(first.memory_psi.as_ref().unwrap().some.avg10, 2.5);
+        assert_eq!(
+            first
+                .memory_psi
+                .as_ref()
+                .unwrap()
+                .full
+                .as_ref()
+                .unwrap()
+                .avg10,
+            0.25
+        );
+        assert_eq!(first.memory_obs.memory_some_10, Some(2.5));
+        assert_eq!(first.cpu_psi.as_ref().unwrap().some.avg10, 5.5);
+        assert_eq!(first.io_psi.as_ref().unwrap().some.avg10, 3.5);
+        assert!(first.memory_obs.vm.is_none());
+
+        std::thread::sleep(Duration::from_millis(120));
+        let second = collect_multi_resource_from(&proc_root, Some(&cgroup));
+        let diagnosis =
+            diagnose_multi_resource(&first, &second, Instant::now(), Duration::from_secs(5));
+        assert!(!diagnosis.memory_diagnosis.reliable);
+        assert!(!diagnosis.memory_pressure_reliable);
+        assert!(diagnosis.cpu_pressure_reliable);
+        assert!(diagnosis.io_pressure_reliable);
+        assert!(diagnosis
+            .limitations
+            .iter()
+            .any(|limitation| limitation.contains("target-scoped adaptive diagnosis")));
+
+        let mut changed_target = second.clone();
+        changed_target.cgroup_path = Some(cgroup.join("replacement"));
+        let changed_scope = diagnose_multi_resource(
+            &first,
+            &changed_target,
+            Instant::now(),
+            Duration::from_secs(5),
+        );
+        assert!(!changed_scope.cpu_pressure_reliable);
+        assert!(!changed_scope.io_pressure_reliable);
+        assert!(!changed_scope.memory_pressure_reliable);
+        assert!(changed_scope
+            .limitations
+            .iter()
+            .any(|limitation| limitation.contains("cgroup target changed")));
+
+        for kind in ["memory", "cpu", "io"] {
+            fs::remove_file(cgroup.join(format!("{kind}.pressure"))).unwrap();
+        }
+        let missing_target = collect_multi_resource_from(&proc_root, Some(&cgroup));
+        assert!(matches!(missing_target.memory_psi, Err(Error::Unsupported)));
+        assert!(matches!(missing_target.cpu_psi, Err(Error::Unsupported)));
+        assert!(matches!(missing_target.io_psi, Err(Error::Unsupported)));
+        assert_eq!(missing_target.memory_obs.memory_some_10, None);
+
+        fs::remove_dir_all(proc_root).unwrap();
+        fs::remove_dir_all(cgroup).unwrap();
     }
 }
