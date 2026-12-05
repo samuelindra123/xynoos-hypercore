@@ -1,45 +1,30 @@
-# MX Linux operator guide
+# MX Linux compatibility status
 
-MX based on Debian 13 amd64 is a target, not a tested environment. Container
-success does not certify MX, XFCE, sysvinit, systemd or physical hardware.
-Check `/etc/os-release` and `dpkg --print-architecture`. No init dependency exists.
+MX Linux is **not physically qualified**. The package’s Debian Bookworm and
+Trixie amd64 lifecycle checks do not establish compatibility with MX releases,
+SysVinit, XFCE, laptop hardware, or an owner’s existing configuration. Do not
+claim MX support or performance improvement from those container checks.
 
-Download `debian-amd64-unsigned` from the exact successful packaging workflow
-run on PR #35 and extract it into a new inspection directory. CI artifacts are
-unsigned and may contain unreviewed code: authenticate the repository, commit and
-run through a trusted channel before installing. There is no public download or
-release URL for this package. For the signed preview use ../INSTALL.md instead.
+The current public native APT release is the signed Debian 13 amd64 Preview.3
+package, `0.1.0~preview.3-1`. The current source version Preview.4 is not
+published. Unsigned CI artifacts are not installation candidates. Use the
+[verified installation guide](../distribution/INSTALLATION.md) only for an
+approved published version and follow the normal APT trust and package-manager
+path. Do not install an artifact downloaded from an Actions run.
 
-From the extracted artifact root:
+## Before any owner-approved MX evaluation
 
-```sh
-sha256sum -c SHA256SUMS
-dpkg-deb --info first/xynoos-hypercore_0.1.0~preview.3-1_amd64.deb
-dpkg-deb --contents first/xynoos-hypercore_0.1.0~preview.3-1_amd64.deb
-sudo apt install ./first/xynoos-hypercore_0.1.0~preview.3-1_amd64.deb
-dpkg-query -W -f='${Package} ${Version} ${Architecture} ${Depends}\n' xynoos-hypercore
-dpkg-query -S /usr/bin/xynoos
-dpkg --verify xynoos-hypercore
-stat -c '%U:%G %a %n' /usr/bin/xynoos
-/usr/bin/xynoos --version --json
-/usr/bin/xynoos doctor --json
-/usr/bin/xynoos resources --json
-/usr/bin/xynoos diagnose --count 2 --interval-ms 100 --json > xynoos-diagnostic.json
-```
+1. Record the exact MX release, kernel, architecture, CPU, GPU driver, libc,
+   init system, available disk space, and existing package-manager state.
+2. Follow the [physical acceptance runbook](../distribution/N5000-PHYSICAL-QUALIFICATION-RUNBOOK.md)
+   for artifact identity, read-only baseline capture, and rootless CLI review.
+3. Preserve administrator-managed ZRAM, swap, sysctl, THP, EarlyOOM, CPU,
+   graphics, and storage settings. Stop on package ownership conflicts or any
+   unexpected service or global-state change.
+4. Keep runtime mutation disabled. The exact-target adaptive authorization and
+   production effectiveness path are not qualified.
 
-Only installation/removal requires root. Run observations as your ordinary user.
-No runtime network, restart, logout or shell modification is required. Diagnostics
-write stdout only in this build; choose a private location for retained data.
-`dpkg --verify` checks stored file digests, not signatures or all permissions.
-An empty result is expected; independently inspect ownership and modes.
-
-An existing `~/.local/bin/xynoos` can shadow `/usr/bin/xynoos`. Inspect `type -a
-xynoos` and use the absolute path. Do not remove or rewrite the user installation.
-Its update, rollback and uninstall commands manage that user installation only.
-The Debian executable refuses them and points to APT. APT never manages user
-versions or evidence. Two installations can coexist but are independently updated.
-
-If dependencies cannot be satisfied, stop. Do not use force-depends, mix suites,
-or copy the executable out to bypass APT. See LIFECYCLE.md for removal and rollback.
-Missing proc/sys interfaces are normal in restricted environments; do not change
-kernel permissions to obtain telemetry. No optimization benefit is claimed.
+Do not use `force-depends`, mix Debian suites, copy the executable out of APT
+management, or install an unsigned CI artifact. Existing standalone installations
+remain independently managed; inspect `type -a xynoos` and use an explicit path
+instead of removing or overwriting a user installation.

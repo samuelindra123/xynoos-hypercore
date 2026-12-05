@@ -1,5 +1,7 @@
 # Phase 6 engineering report
 
+> **Historical evidence snapshot (2026-11-17, source `e662052b3aa722bd3ea23a4a8734a48b494ca87`).** Its package sizes, release and blocker statements describe that earlier source only. They are not current distribution status or installation instructions. The signed public Preview.3 package and current Preview.4 candidate are reconciled in the [distribution report](../distribution/REPORT.md) and [long-horizon qualification report](../reports/LONG-HORIZON-ADAPTIVE-RUNTIME-AND-PRODUCTION-READINESS-REPORT.md). Use the canonical [N5000 physical runbook](../distribution/N5000-PHYSICAL-QUALIFICATION-RUNBOOK.md); do not follow superseded physical commands from this historical report.
+
 Audit and validation date: 2026-11-17. Delivered as open, unmerged
 [PR #35](https://github.com/samuelindra123/xynoos-hypercore/pull/35), stacked on #34.
 Results below apply to source **e662052b3aa722bd3ea23a4a8734a48b494ca87c**.

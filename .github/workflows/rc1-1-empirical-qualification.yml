@@ -173,16 +173,18 @@ jobs:
       - name: Audit Physical N5000 Deployment Runbook Invariants
         run: |
           echo "=== Auditing Physical Deployment Runbook ==="
-          DOC="docs/debian/HARDWARE.md"
+          DOC="docs/distribution/N5000-PHYSICAL-QUALIFICATION-RUNBOOK.md"
           test -f "$DOC"
           grep -q "doctor" "$DOC"
-          grep -q "resources" "$DOC"
+          grep -q "tuning audit" "$DOC"
           grep -q "gh attestation verify" "$DOC"
           grep -q "SHA256SUMS" "$DOC"
-          for S in A B C D E F G H I J K L M N; do
+          grep -q "Status: BLOCKED / DO NOT RUN" "$DOC"
+          grep -q "xynoosd" "$DOC"
+          for S in A B C D E F G H I J K L M N O; do
             grep -q "### Stage $S:" "$DOC" || (echo "Missing Stage $S in $DOC" && exit 1)
           done
-          echo "Physical runbook 14-stage invariants verified!"
+          echo "Canonical physical runbook A–O, artifact, CLI, and adaptive safety gates verified!"
 
   package-lifecycle-upgrade-downgrade:
     name: Preview.3 to Preview.4 APT Upgrade & Downgrade Lifecycle

@@ -1,8 +1,8 @@
 # Known Limitations
 
-**Experimental preview.** Implemented capabilities and test evidence are described separately. Physical N5000 performance gains, complete GPU support and production readiness are **not verified**. Native APT publication is **BLOCKED** on [signing setup](https://github.com/samuelindra123/xynoos-hypercore/issues/36); Wiki publication is tracked in [#37](https://github.com/samuelindra123/xynoos-hypercore/issues/37). These maintained sources do not claim a live Wiki or APT endpoint.
+**Experimental preview.** Physical N5000 performance gains, complete GPU support and production readiness are **not verified**. Signed native APT Preview.3 (`0.1.0~preview.3-1`) is available for Debian 13 amd64; its public signature/hash chain and disposable package-name install were verified. Preview.4 publication remains owner-gated under [#36](https://github.com/samuelindra123/xynoos-hypercore/issues/36). The GitHub Wiki is not initialized; maintained `docs/wiki/` pages are source files, not published pages ([#37](https://github.com/samuelindra123/xynoos-hypercore/issues/37)).
 
-- Native APT and direct Debian prerelease publication await protected signing setup (#36).
+- Signed APT Preview.3 is public; Preview.4 remains owner-gated for publication (#36).
 - Actual Wiki publication awaits initialization/access (#37); docs/wiki sources are maintained in Git.
 - amd64 only; stable channel and other architectures are not enabled.
 - Debian 12/13 container tests are not physical MX/N5000 certification.
@@ -10,8 +10,8 @@
 - GPU vendor coverage is partial and sensor/driver dependent; NVML/i915 PMU and writable GPU control are absent.
 - No proven desktop-wide performance gain, physical N5000 improvement or production readiness.
 - Replay and CRC32 are not authenticated provenance. Sequential telemetry is not atomic/host-complete.
-- Historical safety/MVP #14/#15 remain unmerged; delegation races, durable physical recovery and physical cleanup acceptance remain open (#17–#20, #38).
+- Adaptive effectiveness and the exact-target production runtime remain unqualified (#141); the cross-host telemetry and physical safety cases remain open (#17, #20).
 
-See [distribution report](https://github.com/samuelindra123/xynoos-hypercore/blob/main/docs/distribution/https://github.com/samuelindra123/xynoos-hypercoreRT.md) for exact CI/publication classifications and URLs.
+See the [distribution report](https://github.com/samuelindra123/xynoos-hypercore/blob/main/docs/distribution/REPORT.md) and [long-horizon qualification report](https://github.com/samuelindra123/xynoos-hypercore/blob/main/docs/reports/LONG-HORIZON-ADAPTIVE-RUNTIME-AND-PRODUCTION-READINESS-REPORT.md) for current CI and publication classifications.
 
 Follow-up acceptance: [real upgrades #41](https://github.com/samuelindra123/xynoos-hypercore/issues/41), [physical distribution #42](https://github.com/samuelindra123/xynoos-hypercore/issues/42), [archive operations #43](https://github.com/samuelindra123/xynoos-hypercore/issues/43), [future stable/architectures #44](https://github.com/samuelindra123/xynoos-hypercore/issues/44).
