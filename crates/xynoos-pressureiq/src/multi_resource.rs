@@ -411,10 +411,18 @@ pub fn diagnose_multi_resource(
             "target memory headroom is memory.max minus memory.current; it is not host MemAvailable"
                 .into(),
         );
-        memory_diagnosis.limitations.push(
-            "cgroup v2 does not expose per-cgroup swap-in/swap-out page counters; swap occupancy is not swap I/O"
-                .into(),
-        );
+        let swap_io_counters_available = ["pswpin", "pswpout"].iter().all(|key| {
+            memory_diagnosis
+                .rates_per_second
+                .get(*key)
+                .is_some_and(Option::is_some)
+        });
+        if !swap_io_counters_available {
+            memory_diagnosis.limitations.push(
+                "target memory.stat swap I/O counters are unavailable or reset; memory.swap.current records occupancy, not I/O"
+                    .into(),
+            );
+        }
         if !matches!(curr.cgroup_identity.as_ref(), Some(Ok(_))) {
             memory_diagnosis.reliable = false;
             memory_diagnosis
@@ -718,7 +726,7 @@ mod tests {
         fs::write(cgroup.join("memory.swap.max"), "2048\n").unwrap();
         fs::write(
             cgroup.join("memory.stat"),
-            "anon 1024\nfile 1024\npgfault 1000\npgmajfault 20\npgscan 14\npgsteal 10\npgscan_direct 6\npgsteal_direct 3\npgscan_kswapd 8\npgsteal_kswapd 7\nworkingset_refault_anon 2\n",
+            "anon 1024\nfile 1024\npgfault 1000\npgmajfault 20\npswpin 100\npswpout 200\npgscan 14\npgsteal 10\npgscan_direct 6\npgsteal_direct 3\npgscan_kswapd 8\npgsteal_kswapd 7\nworkingset_refault_anon 2\n",
         )
         .unwrap();
         fs::write(
@@ -773,7 +781,7 @@ mod tests {
         fs::write(cgroup.join("memory.swap.current"), "512\n").unwrap();
         fs::write(
             cgroup.join("memory.stat"),
-            "anon 1024\nfile 1024\npgfault 2000\npgmajfault 30\npgscan 24\npgsteal 20\npgscan_direct 16\npgsteal_direct 13\npgscan_kswapd 18\npgsteal_kswapd 17\nworkingset_refault_anon 5\n",
+            "anon 1024\nfile 1024\npgfault 2000\npgmajfault 30\npswpin 160\npswpout 300\npgscan 24\npgsteal 20\npgscan_direct 16\npgsteal_direct 13\npgscan_kswapd 18\npgsteal_kswapd 17\nworkingset_refault_anon 5\n",
         )
         .unwrap();
         fs::write(
@@ -787,14 +795,20 @@ mod tests {
         assert!(diagnosis.memory_diagnosis.reliable);
         assert!(diagnosis.memory_pressure_reliable);
         assert_eq!(diagnosis.memory_diagnosis.available_pct, Some(50.0));
-        assert!(diagnosis
+        assert!(!diagnosis
             .memory_diagnosis
             .limitations
             .iter()
-            .any(|limitation| limitation.contains("per-cgroup swap-in/swap-out")));
-        assert_eq!(diagnosis.memory_diagnosis.rates_per_second["pswpin"], None);
-        assert_eq!(diagnosis.memory_diagnosis.rates_per_second["pswpout"], None);
+            .any(|limitation| limitation.contains("swap I/O counters")));
         let interval = diagnosis.memory_diagnosis.interval_seconds.unwrap();
+        assert_eq!(
+            diagnosis.memory_diagnosis.rates_per_second["pswpin"],
+            Some(60.0 / interval)
+        );
+        assert_eq!(
+            diagnosis.memory_diagnosis.rates_per_second["pswpout"],
+            Some(100.0 / interval)
+        );
         assert_eq!(
             diagnosis.memory_diagnosis.rates_per_second["pgscan_direct"],
             Some(10.0 / interval)
@@ -808,6 +822,34 @@ mod tests {
         assert_eq!(second.cgroup_swap_current.as_ref().unwrap(), &512);
         assert!(diagnosis.cpu_pressure_reliable);
         assert!(diagnosis.io_pressure_reliable);
+
+        let mut old_kernel_first = first.clone();
+        let mut old_kernel_second = second.clone();
+        for snapshot in [&mut old_kernel_first, &mut old_kernel_second] {
+            if let Some(counters) = snapshot.memory_obs.vm.as_mut() {
+                counters.remove("pswpin");
+                counters.remove("pswpout");
+            }
+        }
+        let old_kernel_diagnosis = diagnose_multi_resource(
+            &old_kernel_first,
+            &old_kernel_second,
+            Instant::now(),
+            Duration::from_secs(5),
+        );
+        assert_eq!(
+            old_kernel_diagnosis.memory_diagnosis.rates_per_second["pswpin"],
+            None
+        );
+        assert_eq!(
+            old_kernel_diagnosis.memory_diagnosis.rates_per_second["pswpout"],
+            None
+        );
+        assert!(old_kernel_diagnosis
+            .memory_diagnosis
+            .limitations
+            .iter()
+            .any(|limitation| limitation.contains("swap I/O counters")));
 
         let mut changed_target = second.clone();
         changed_target.cgroup_path = Some(cgroup.join("replacement"));

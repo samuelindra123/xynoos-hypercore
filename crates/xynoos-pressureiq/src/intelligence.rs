@@ -131,9 +131,9 @@ pub fn diagnose(a: &Observation, b: &Observation, interval: Duration, age: Durat
     diagnose_with_swap_counters(a, b, interval, age, true)
 }
 
-/// Diagnose target-cgroup telemetry. Cgroup v2 exposes swap occupancy but not per-cgroup
-/// swap-in/swap-out page counters, so their absence must remain explicit without invalidating
-/// otherwise complete cgroup PSI, capacity, and reclaim evidence.
+/// Diagnose target-cgroup telemetry. `memory.stat` swap-in/swap-out page counters are
+/// kernel-version dependent. Their absence must remain explicit without invalidating otherwise
+/// complete cgroup PSI, capacity, and reclaim evidence.
 pub fn diagnose_cgroup(
     a: &Observation,
     b: &Observation,
