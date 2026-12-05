@@ -9,9 +9,10 @@ for raw run links and scope limits.
 
 | Area | Current status | Evidence and limit |
 | --- | --- | --- |
-| Hosted CI and Debian packaging | **PASS** | Required checks passed on `main` `9e6385db35a7c2065a9921702be8b47526f2b78e`; Bookworm/Trixie package lifecycle and two-root Preview.4 reproducibility passed. This does not make the CI artifact a signed release. |
-| Constrained-memory workload evidence | **INCONCLUSIVE** | A hosted Linux cgroup with `memory.max=384 MiB` produced real cgroup PSI, swap-peak, major-fault, and reclaim activity. It was not a 4 GiB guest; configurations A/B were not verified distinct. |
+| Hosted CI and Debian packaging | **PASS** | Required checks passed on `main` `950d26dab3c61e23ed017a810bcb3d2730b2738a`; Bookworm/Trixie package lifecycle and two-root Preview.4 reproducibility passed. This does not make the CI artifact a signed release. |
+| Constrained-memory workload evidence | **INCONCLUSIVE** | Run 47453574399 recorded real cgroup PSI, swap peaks, major faults, and reclaim in a delegated 384 MiB cgroup. Runner zram was active at 2 GiB with LZ4 selected/priority 100. It was not a 4 GiB guest; configurations A/B were not verified distinct. |
 | Production adaptive effectiveness | **NOT QUALIFIED** | The H lab used a benchmark-only lease in 40 trials; it did not use the production daemon path. No foreground improvement over a valid conventional Linux baseline is established. |
+| Adaptive CLI availability | **GATED** | The CLI rejects `continuous-adaptive` until sustained production intervention is integrated and qualified. Transactional, ObserveOnly, and Advisory are the currently listed daemon modes. |
 | Runtime overhead | **PASS, LIMITED** | A 15-minute low-pressure hosted ObserveOnly soak measured about 3.9 MiB RSS, 2.2 MiB PSS, and 0.046% of one logical CPU. No active intervention or pressure-soak claim follows. |
 | Public signed APT | **PASS for Preview.3** | Current public signatures, indexes, package hashes, and disposable Debian 13 APT install were verified. Preview.4 remains unpublished and requires exact-candidate owner approval. |
 | Public package upgrade/downgrade | **BLOCKED** | Only one actual Debian version is public. Issue #41 remains open pending a second immutable release and two-version APT test. |

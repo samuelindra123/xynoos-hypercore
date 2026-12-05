@@ -595,12 +595,15 @@ fn daemon_command(args: &[String]) -> Result<(), Box<dyn Error>> {
                 match args.get(i).map(String::as_str) {
                     Some("observe-only") => mode = xynoos_aura::DaemonMode::ObserveOnly,
                     Some("advisory") => mode = xynoos_aura::DaemonMode::Advisory,
-                    Some("transactional") | Some("continuous-adaptive") => {
+                    Some("transactional") => {
                         mode = xynoos_aura::DaemonMode::Transactional
+                    }
+                    Some("continuous-adaptive") => {
+                        return Err("continuous-adaptive mode is unavailable: sustained production interventions are not integrated or qualified".into())
                     }
                     _ => {
                         return Err(
-                            "Invalid mode. Allowed: observe-only, advisory, transactional, continuous-adaptive"
+                            "Invalid mode. Allowed: observe-only, advisory, transactional"
                                 .into(),
                         )
                     }
@@ -640,7 +643,7 @@ fn daemon_command(args: &[String]) -> Result<(), Box<dyn Error>> {
             "--status" => status = true,
             "--human" => human = true,
             "--json" => human = false,
-            _ => return Err("usage: daemon [--mode observe-only|advisory|transactional|continuous-adaptive] [--interval-ms N] [--max-cycles N] [--pid-file PATH | --no-pid-file] [--auth-file PATH] [--cgroup-target PATH] [--journal-file PATH] [--active-interventions-file PATH] [--status] [--human] [--json]".into()),
+            _ => return Err("usage: daemon [--mode observe-only|advisory|transactional] [--interval-ms N] [--max-cycles N] [--pid-file PATH | --no-pid-file] [--auth-file PATH] [--cgroup-target PATH] [--journal-file PATH] [--active-interventions-file PATH] [--status] [--human] [--json]".into()),
         }
         i += 1;
     }
@@ -702,7 +705,7 @@ fn daemon_command(args: &[String]) -> Result<(), Box<dyn Error>> {
             serde_json::to_string_pretty(&serde_json::json!({
                 "status": "configured",
                 "mode": config.mode,
-                "supported_modes": ["observe-only", "advisory", "transactional", "continuous-adaptive"],
+                "supported_modes": ["observe-only", "advisory", "transactional"],
                 "interval_ms": config.interval_ms,
                 "pid_file": config.pid_file,
                 "journal_file": config.journal_file,

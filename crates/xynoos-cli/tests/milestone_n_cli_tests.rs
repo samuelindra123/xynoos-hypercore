@@ -153,5 +153,28 @@ fn test_cli_daemon_status_json() {
 
     assert_eq!(parsed["status"], "configured");
     assert!(parsed.get("supported_modes").is_some());
+    assert_eq!(
+        parsed["supported_modes"],
+        serde_json::json!(["observe-only", "advisory", "transactional"])
+    );
     assert!(parsed.get("cgroup_v2_available").is_some());
+}
+
+#[test]
+fn test_cli_daemon_rejects_unqualified_continuous_adaptive_mode() {
+    let output = Command::new(target_bin())
+        .args([
+            "daemon",
+            "--mode",
+            "continuous-adaptive",
+            "--max-cycles",
+            "1",
+        ])
+        .output()
+        .expect("Failed to execute daemon with unqualified continuous-adaptive mode");
+
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("continuous-adaptive mode is unavailable"));
+    assert!(stderr.contains("not integrated or qualified"));
 }
