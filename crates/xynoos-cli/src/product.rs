@@ -469,6 +469,7 @@ fn render(command: &str, v: &Value, color: bool) {
         println!("  doctor        Check host support and package information\n  status        Inspect pressure, swap and engine state\n  capabilities  Show available and experimental features\n  inspect       Inspect universal platform, hardware, and kernel capabilities\n  tuning audit  Audit existing system tuning, ownership, and conflicts\n  setup --plan  Generate a read-only automatic optimization plan\n  diagnose      Capture bounded read-only telemetry\n  benchmark     Measure telemetry overhead (no workload tuning)\n");
         println!("Use --json for structured output; --no-color for plain text.");
         println!("Diagnose: --count 1..60 --interval-ms 100..10000 (max 60s)");
+        println!("Engineering commands: daemon --help, inspect, runtime, setup, tuning, transaction, config, profile, memory, resources, pressure, system, shadow");
         #[cfg(not(feature = "debian-package"))]
         println!("Update: --channel preview|stable or --version vX.Y.Z[-preview.N]");
         println!("Research compatibility: pressure, system, shadow");
