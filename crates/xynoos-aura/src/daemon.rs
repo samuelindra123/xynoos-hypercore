@@ -69,32 +69,44 @@ fn runtime_target_identity(
         .map_err(str::to_string)
 }
 
+struct RuntimeInterventionAuthorization<'a> {
+    action: Action,
+    sample: &'a crate::telemetry_scheduler::TelemetrySample,
+    backend_identity: Identity,
+    now_ms: u64,
+    requested_duration_secs: u64,
+}
+
 fn authorize_runtime_intervention(
     config: &DaemonConfig,
     coordinator: &mut crate::continuous_coordinator::ContinuousCoordinator,
     authorization: &xynoos_linux_control::config::RuntimeAuthorizationContract,
-    action: Action,
-    sample: &crate::telemetry_scheduler::TelemetrySample,
-    backend_identity: Identity,
-    now_ms: u64,
-    requested_duration_secs: u64,
+    request: RuntimeInterventionAuthorization<'_>,
 ) -> Result<RuntimeCgroupIdentity, String> {
     let target_id = config
         .cgroup_target
         .as_deref()
         .ok_or_else(|| "transactional runtime has no configured cgroup target".to_string())
-        .and_then(|path| runtime_target_identity(path, backend_identity))?;
+        .and_then(|path| runtime_target_identity(path, request.backend_identity))?;
     coordinator
         .can_intervene(
             &target_id,
-            action.control_filename(),
-            sample,
+            request.action.control_filename(),
+            request.sample,
             authorization,
-            requested_duration_secs,
-            now_ms,
+            request.requested_duration_secs,
+            request.now_ms,
         )
         .map_err(str::to_string)?;
     Ok(target_id)
+}
+
+struct SustainedInterventionRequest<'a> {
+    action: Action,
+    target: &'a RuntimeCgroupIdentity,
+    sample: &'a crate::telemetry_scheduler::TelemetrySample,
+    now_ms: u64,
+    lease_duration_ms: u64,
 }
 
 /// Read current resident set size (bytes) of this process from `/proc/self/statm`.
@@ -868,11 +880,7 @@ impl AuraDaemon {
         &mut self,
         backend: &mut B,
         snapshot: &SystemSnapshot,
-        action: Action,
-        target: &RuntimeCgroupIdentity,
-        sample: &crate::telemetry_scheduler::TelemetrySample,
-        now_ms: u64,
-        lease_duration_ms: u64,
+        request: SustainedInterventionRequest<'_>,
     ) -> Result<(), String> {
         if self.active_lease.is_some() {
             return Err("A sustained runtime lease is already active".into());
@@ -885,12 +893,12 @@ impl AuraDaemon {
                 "An unresolved transaction journal already exists; refusing to replace it".into(),
             );
         }
-        if lease_duration_ms == 0 {
+        if request.lease_duration_ms == 0 {
             return Err("Runtime authorization permits no sustained lease duration".into());
         }
 
         let mut lease =
-            SustainedLease::acquire_durable(backend, snapshot, action, true, journal_path)
+            SustainedLease::acquire_durable(backend, snapshot, request.action, true, journal_path)
                 .map_err(|report| {
                     format!(
                         "Sustained lease acquisition failed ({:?}): {:?}",
@@ -905,15 +913,15 @@ impl AuraDaemon {
         }
 
         if let Err(error) = self.record_and_persist_intervention(
-            &target.path,
-            action.control_filename(),
+            &request.target.path,
+            request.action.control_filename(),
             lease.identity().inode,
             lease.identity().control_inode,
             lease.original(),
             lease.requested(),
-            lease_duration_ms,
-            sample,
-            now_ms,
+            request.lease_duration_ms,
+            request.sample,
+            request.now_ms,
         ) {
             let release = lease.release(backend);
             if release.outcome == Outcome::Restored {
@@ -928,7 +936,7 @@ impl AuraDaemon {
             ));
         }
 
-        self.safety_guard.record_success(match action {
+        self.safety_guard.record_success(match request.action {
             Action::MemoryLow { .. } => 1,
             Action::MemoryHigh { .. } | Action::MemoryMax { .. } => -1,
         });
@@ -1345,11 +1353,13 @@ impl AuraDaemon {
                                             &self.config,
                                             &mut self.continuous_coordinator,
                                             &self.runtime_auth,
-                                            action,
-                                            &authorization_sample,
-                                            id,
-                                            authorization_time_ms,
-                                            requested_duration_secs,
+                                            RuntimeInterventionAuthorization {
+                                                action,
+                                                sample: &authorization_sample,
+                                                backend_identity: id,
+                                                now_ms: authorization_time_ms,
+                                                requested_duration_secs,
+                                            },
                                         )
                                     };
 
@@ -1392,12 +1402,15 @@ impl AuraDaemon {
                                                         match self.acquire_sustained_intervention(
                                                             b,
                                                             snap,
-                                                            action,
-                                                            &target_id,
-                                                            &authorization_sample,
-                                                            authorization_time_ms,
-                                                            requested_duration_secs
-                                                                .saturating_mul(1000),
+                                                            SustainedInterventionRequest {
+                                                                action,
+                                                                target: &target_id,
+                                                                sample: &authorization_sample,
+                                                                now_ms: authorization_time_ms,
+                                                                lease_duration_ms:
+                                                                    requested_duration_secs
+                                                                        .saturating_mul(1000),
+                                                            },
                                                         ) {
                                                             Ok(()) => {}
                                                             Err(msg) => {
@@ -2754,11 +2767,13 @@ mod tests {
             &daemon.config,
             &mut daemon.continuous_coordinator,
             &xynoos_linux_control::config::RuntimeAuthorizationContract::default(),
-            action,
-            &sample,
-            Identity::new(1, 2, 3),
-            now_ms,
-            120,
+            RuntimeInterventionAuthorization {
+                action,
+                sample: &sample,
+                backend_identity: Identity::new(1, 2, 3),
+                now_ms,
+                requested_duration_secs: 120,
+            },
         )
         .is_err());
 
@@ -2775,11 +2790,13 @@ mod tests {
                 &daemon.config,
                 &mut daemon.continuous_coordinator,
                 &authorization,
-                action,
-                &sample,
-                Identity::new(1, 2, 3),
-                now_ms + 20_000,
-                120,
+                RuntimeInterventionAuthorization {
+                    action,
+                    sample: &sample,
+                    backend_identity: Identity::new(1, 2, 3),
+                    now_ms: now_ms + 20_000,
+                    requested_duration_secs: 120,
+                },
             )
             .unwrap(),
             RuntimeCgroupIdentity::new("xynoos-test.scope", 1, 2).unwrap()
@@ -2790,11 +2807,13 @@ mod tests {
             &daemon.config,
             &mut daemon.continuous_coordinator,
             &authorization,
-            action,
-            &sample,
-            Identity::new(1, 2, 3),
-            now_ms + 40_000,
-            120,
+            RuntimeInterventionAuthorization {
+                action,
+                sample: &sample,
+                backend_identity: Identity::new(1, 2, 3),
+                now_ms: now_ms + 40_000,
+                requested_duration_secs: 120,
+            },
         )
         .is_err());
     }
@@ -2878,10 +2897,13 @@ mod tests {
             .acquire_sustained_intervention(
                 &mut backend,
                 &snapshot,
-                Action::MemoryLow { bytes: 4096 },
-                &target,
-                &sample,
-                now_ms,
+                SustainedInterventionRequest {
+                    action: Action::MemoryLow { bytes: 4096 },
+                    target: &target,
+                    sample: &sample,
+                    now_ms,
+                    lease_duration_ms: 120_000,
+                },
             )
             .unwrap();
         assert_eq!(backend.low, 4096);
