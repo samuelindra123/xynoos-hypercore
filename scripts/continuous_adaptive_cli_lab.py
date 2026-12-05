@@ -339,7 +339,24 @@ def monitor_and_revoke(binary, target, original, target_relative, target_stat, s
     if observed is None:
         return {"observed": None, "disable": None, "revoked": False, "restored": False}
 
-    time.sleep(args.revocation_observation_seconds)
+    observation_deadline = time.monotonic() + args.revocation_observation_seconds
+    autonomous_release = None
+    while time.monotonic() < observation_deadline and daemon.poll() is None:
+        current = {control: lab.read_text(target / control) for control in original}
+        journal_exists = Path(daemon_state["journal"]).exists()
+        ledger_path = Path(daemon_state["ledger"])
+        ledger = read_json(ledger_path)
+        ledger_empty = not ledger_path.exists() or (ledger is not None and ledger.get("records") == [])
+        if all(current[name] == value for name, value in original.items()) and not journal_exists and ledger_empty:
+            autonomous_release = {
+                "controls": current,
+                "journal_absent": not journal_exists,
+                "ledger_empty_or_absent": ledger_empty,
+                "observed_monotonic_s": time.monotonic(),
+            }
+            break
+        time.sleep(0.01)
+
     disable = cli_json(binary, ["runtime", "disable", "--state-dir", str(state_dir), "--json"])
     authorization = read_json(state_dir / "authorization.json") or {}
     revoked = disable["returncode"] == 0 and bool(authorization.get("is_revoked"))
@@ -369,6 +386,7 @@ def monitor_and_revoke(binary, target, original, target_relative, target_stat, s
         "disable": disable,
         "revoked": revoked,
         "restored": restored,
+        "autonomous_release_before_revocation": autonomous_release,
         "restoration": restoration,
     }
 
@@ -781,7 +799,10 @@ def run(args):
             "background_worker": result.get("background_progress"),
         }
         applied_at = (result.get("intervention") or {}).get("journal_and_ledger", {}).get("observed_monotonic_s")
-        restored_at = (result.get("restoration_readback") or {}).get("observed_monotonic_s")
+        restored_at = (
+            (result.get("lease_monitor", {}).get("autonomous_release_before_revocation") or {}).get("observed_monotonic_s")
+            or (result.get("restoration_readback") or {}).get("observed_monotonic_s")
+        )
         def progressed_during_lease(timestamp):
             return applied_at is not None and restored_at is not None and applied_at <= timestamp <= restored_at
 
@@ -888,7 +909,7 @@ def main():
     parser.add_argument("--max-cycles", type=int, default=200)
     parser.add_argument("--runtime-deadline-seconds", type=float, default=48)
     parser.add_argument("--restore-timeout-seconds", type=float, default=8)
-    parser.add_argument("--revocation-observation-seconds", type=float, default=1.0)
+    parser.add_argument("--revocation-observation-seconds", type=float, default=4.0)
     parser.add_argument("--browser-iterations", type=int, default=20)
     parser.add_argument("--browser-deadline-seconds", type=float, default=40)
     parser.add_argument("--compiler-functions", type=int, default=2000)
