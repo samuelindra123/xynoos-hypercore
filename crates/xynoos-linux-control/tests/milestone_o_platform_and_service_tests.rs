@@ -143,7 +143,7 @@ fn test_runtime_target_requires_exact_identity_and_rejects_traversal() {
     assert!(!auth.is_target_allowed(
         &RuntimeCgroupIdentity::new("user.slice/user-1000.slice", 1, 2).unwrap()
     ));
-    assert!(!auth.is_target_allowed(&RuntimeCgroupIdentity::new("xynoos/*", 1, 2).unwrap()));
+    assert!(RuntimeCgroupIdentity::new("xynoos/*", 1, 2).is_err());
 
     // Path traversal attacks must be rejected
     assert!(RuntimeCgroupIdentity::new("xynoos/../system.slice", 1, 2).is_err());
