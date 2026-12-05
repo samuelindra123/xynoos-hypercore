@@ -153,19 +153,34 @@ fn test_continuous_coordinator_multi_resource_arbitration() {
     };
 
     // Valid intervention
-    let res = coordinator.can_intervene(&target, "cpu.weight", &sample, &auth, 100_000);
+    let res = coordinator.can_intervene(&target, "cpu.weight", &sample, &auth, 120, 100_000);
     assert!(res.is_ok());
+
+    let mut short_lease_auth = auth.clone();
+    short_lease_auth.max_intervention_duration_secs = 60;
+    let res = coordinator.can_intervene(
+        &target,
+        "cpu.weight",
+        &sample,
+        &short_lease_auth,
+        61,
+        100_000,
+    );
+    assert!(
+        res.is_err(),
+        "requested lease must respect the grant duration"
+    );
 
     // Thermal throttling constraint
     sample.max_cpu_temp_c = Some(88.0);
-    let res = coordinator.can_intervene(&target, "cpu.weight", &sample, &auth, 100_000);
+    let res = coordinator.can_intervene(&target, "cpu.weight", &sample, &auth, 120, 100_000);
     assert!(res.is_err());
     assert!(res.unwrap_err().contains("thermal"));
     sample.max_cpu_temp_c = Some(50.0);
 
     // Severe I/O saturation constraint
     sample.psi_io_some_avg10 = Some(30.0);
-    let res = coordinator.can_intervene(&target, "cpu.weight", &sample, &auth, 100_000);
+    let res = coordinator.can_intervene(&target, "cpu.weight", &sample, &auth, 120, 100_000);
     assert!(res.is_err());
     assert!(res.unwrap_err().contains("I/O saturation"));
     sample.psi_io_some_avg10 = Some(1.0);
@@ -173,7 +188,7 @@ fn test_continuous_coordinator_multi_resource_arbitration() {
     // Low battery constraint
     sample.ac_online = Some(false);
     sample.battery_capacity_pct = Some(12);
-    let res = coordinator.can_intervene(&target, "cpu.weight", &sample, &auth, 100_000);
+    let res = coordinator.can_intervene(&target, "cpu.weight", &sample, &auth, 120, 100_000);
     assert!(res.is_err());
     assert!(res.unwrap_err().contains("low battery"));
     sample.ac_online = Some(true);
@@ -182,7 +197,7 @@ fn test_continuous_coordinator_multi_resource_arbitration() {
     // A completed one-shot transaction still counts toward cooldown/rate limits,
     // even though it is not a sustained intervention lease.
     coordinator.record_intervention_completed(100_000);
-    let res = coordinator.can_intervene(&target, "cpu.weight", &sample, &auth, 100_001);
+    let res = coordinator.can_intervene(&target, "cpu.weight", &sample, &auth, 120, 100_001);
     assert!(res.is_err());
     assert!(res.unwrap_err().contains("Cooldown"));
 }
@@ -237,7 +252,7 @@ fn test_oscillation_circuit_breaker() {
     assert_eq!(coordinator.state, CoordinatorState::CoolingDown);
 
     // Can intervene must decline while circuit breaker is tripped
-    let res = coordinator.can_intervene(&target, "cpu.weight", &sample, &auth, 25_000);
+    let res = coordinator.can_intervene(&target, "cpu.weight", &sample, &auth, 120, 25_000);
     assert!(res.is_err());
     assert!(res.unwrap_err().contains("Circuit breaker"));
 }

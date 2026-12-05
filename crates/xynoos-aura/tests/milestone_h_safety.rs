@@ -197,9 +197,9 @@ fn sustained_lease_and_crash_journal_lifecycle_and_fail_closed_cases() {
     assert_eq!(backend.low, 0);
     assert!(!journal_path.exists());
 
-    // Normal release on unrecovered active lease detects external restoration cleanly
+    // Release recognizes the baseline already restored by crash recovery without rewriting it.
     let rep = lease.release(&mut backend);
-    assert_eq!(rep.outcome, Outcome::Conflict);
+    assert_eq!(rep.outcome, Outcome::Restored);
 
     // Repeated PidLock acquire/drop across restarts
     for _ in 0..3 {

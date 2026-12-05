@@ -1237,7 +1237,7 @@ pub fn runtime_command(args: &[String]) -> Result<(), Box<dyn Error>> {
             println!(
                 "The continuous daemon will decline all active interventions and revert leases."
             );
-            println!("The guided setup command does not grant a runtime cgroup target. Use 'xynoos runtime grant' only for an explicitly confirmed, user-owned delegated cgroup. Continuous adaptive mode remains unavailable until sustained production behavior is qualified.");
+            println!("The guided setup command does not grant a runtime cgroup target. Use 'xynoos runtime grant' only for an explicitly confirmed, user-owned delegated cgroup. Continuous adaptive mode is experimental and not release-qualified.");
             Ok(())
         }
         Some("recover") => {

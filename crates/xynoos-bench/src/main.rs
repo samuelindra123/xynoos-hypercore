@@ -1037,6 +1037,7 @@ fn run_daemon_benchmark() -> Result<(), Box<dyn Error>> {
             DaemonMode::ObserveOnly => "observe_only",
             DaemonMode::Advisory => "advisory",
             DaemonMode::Transactional => "transactional",
+            DaemonMode::ContinuousAdaptive => "continuous_adaptive",
         };
 
         println!(

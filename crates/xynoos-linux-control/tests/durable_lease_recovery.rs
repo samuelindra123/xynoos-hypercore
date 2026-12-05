@@ -65,6 +65,16 @@ impl Backend for MockCgroupBackend {
         Ok(self.id)
     }
 
+    fn identity_for(&mut self, action: Action) -> Result<Identity, String> {
+        let mut identity = self.identity()?;
+        match action {
+            Action::MemoryLow { .. } => {}
+            Action::MemoryHigh { .. } => identity.control_inode += 1,
+            Action::MemoryMax { .. } => identity.control_inode += 2,
+        }
+        Ok(identity)
+    }
+
     fn read_low(&mut self) -> Result<u64, String> {
         Ok(self.current_low)
     }
@@ -150,6 +160,35 @@ fn test_normal_durable_lease_lifecycle() {
     );
 
     let _ = fs::remove_dir_all(&test_dir);
+}
+
+#[test]
+fn durable_journal_binds_the_action_specific_control_inode() {
+    let test_dir = temp_test_dir("high-control-identity");
+    let journal_path = test_dir.join("lease_journal.json");
+    let mut backend = MockCgroupBackend::new(2301, 0);
+    let snapshot = xynoos_pressureiq::system::collect_system();
+    let action = Action::MemoryHigh {
+        bytes: 8 * 1024 * 1024,
+    };
+
+    let mut lease =
+        SustainedLease::acquire_durable(&mut backend, &snapshot, action, true, &journal_path)
+            .expect("memory.high lease should acquire");
+    let journal = TransactionJournal::load(&journal_path)
+        .unwrap()
+        .expect("durable journal should exist");
+    assert_eq!(journal.identity.control_inode, backend.id.control_inode + 1);
+    assert_eq!(backend.current_high, action.bytes());
+
+    let report = lease.release(&mut backend);
+    assert_eq!(
+        report.outcome,
+        xynoos_linux_control::transaction::Outcome::Restored
+    );
+    assert_eq!(backend.current_high, u64::MAX);
+    assert!(!journal_path.exists());
+    fs::remove_dir_all(test_dir).unwrap();
 }
 
 #[test]

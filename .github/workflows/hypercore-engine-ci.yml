@@ -175,7 +175,7 @@ jobs:
   cgroup_v2_probe:
     name: Isolated Cgroup v2 Validation
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -193,6 +193,8 @@ jobs:
             echo "STATUS: DELEGATED_MEMORY_CONTROLLER_AVAILABLE"
             XYNOOS_KERNEL_TEST=1 XYNOOS_CGROUP_PARENT="$CANDIDATE" \
               cargo test -p xynoos-linux-control --test kernel_transaction --locked -- --ignored --nocapture
+            XYNOOS_KERNEL_TEST=1 XYNOOS_CGROUP_PARENT="$CANDIDATE" \
+              cargo test -p xynoos-aura --test continuous_adaptive_kernel --locked -- --ignored --nocapture
           elif command -v systemd-run >/dev/null 2>&1 && systemctl --user status >/dev/null 2>&1; then
             echo "Attempting isolated systemd-run --user delegated scope..."
             if ! systemd-run --user --scope -p Delegate=yes -p MemoryAccounting=yes bash -c '
@@ -211,6 +213,8 @@ jobs:
                   echo "STATUS: DELEGATED_MEMORY_CONTROLLER_AVAILABLE_VIA_SYSTEMD_USER"
                   XYNOOS_KERNEL_TEST=1 XYNOOS_CGROUP_PARENT="$PARENT/test-parent" \
                     cargo test -p xynoos-linux-control --test kernel_transaction --locked -- --ignored --nocapture
+                  XYNOOS_KERNEL_TEST=1 XYNOOS_CGROUP_PARENT="$PARENT/test-parent" \
+                    cargo test -p xynoos-aura --test continuous_adaptive_kernel --locked -- --ignored --nocapture
                   echo "Running Milestone K Transactional Qualification Verification..."
                   target/debug/xynoos transaction qualify --parent "$PARENT/test-parent" --lease-duration-ms 50 --json > /tmp/qual_evidence.json
                   if [ -f /tmp/qual_evidence.json ]; then
