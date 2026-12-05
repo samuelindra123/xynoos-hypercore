@@ -1046,7 +1046,14 @@ impl AuraDaemon {
                 }
 
                 if let (Some(b), Some(snap)) = (backend, system_snapshot) {
-                    if let Ok(id) = b.identity() {
+                    if !diagnosis.reliable
+                        || multi_state.is_some_and(|state| !state.telemetry_valid)
+                    {
+                        self.record_failure(
+                            "Declined kernel intervention: memory telemetry is incomplete or unreliable".into(),
+                        );
+                        step_had_error = true;
+                    } else if let Ok(id) = b.identity() {
                         // Use the pinned target backend. SystemSnapshot describes the daemon's
                         // own cgroup, which may differ from the authorized workload target.
                         let current_usage = b
@@ -2047,6 +2054,107 @@ mod tests {
             .last_error
             .as_deref()
             .is_some_and(|error| error.contains("target cgroup memory.current")));
+    }
+
+    #[test]
+    fn transactional_runtime_does_not_consult_backend_when_memory_telemetry_is_unreliable() {
+        struct CountingBackend {
+            identity_calls: u64,
+            current_reads: u64,
+            writes: u64,
+        }
+
+        impl Backend for CountingBackend {
+            fn identity(&mut self) -> Result<Identity, String> {
+                self.identity_calls += 1;
+                Ok(Identity {
+                    device: 1,
+                    inode: 2,
+                    control_inode: 3,
+                    mount_id: None,
+                })
+            }
+            fn read_current_bytes(&mut self) -> Result<u64, String> {
+                self.current_reads += 1;
+                Ok(64 * 1024 * 1024)
+            }
+            fn read_low(&mut self) -> Result<u64, String> {
+                Ok(0)
+            }
+            fn write_low(&mut self, _value: u64) -> Result<(), String> {
+                self.writes += 1;
+                Ok(())
+            }
+        }
+
+        let target = "/sys/fs/cgroup/xynoos-test.scope";
+        let mut daemon = AuraDaemon::new(DaemonConfig {
+            mode: DaemonMode::Transactional,
+            cgroup_target: Some(PathBuf::from(target)),
+            journal_file: None,
+            active_interventions_file: None,
+            auth_file: None,
+            ..Default::default()
+        })
+        .unwrap();
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64;
+        daemon.runtime_auth = xynoos_linux_control::config::RuntimeAuthorizationContract::new(
+            "test-owner",
+            "plan-sha256:test",
+            now_ms,
+            60_000,
+        )
+        .with_exact_target_identity("xynoos-test.scope")
+        .unwrap();
+
+        let multi = MultiResourceDiagnosis {
+            memory_diagnosis: Diagnosis {
+                classes: vec!["incomplete_or_unreliable".into()],
+                evidence: Vec::new(),
+                limitations: vec!["target memory evidence unavailable".into()],
+                available_pct: Some(80.0),
+                rates_per_second: std::collections::BTreeMap::new(),
+                disk_bytes_per_second: std::collections::BTreeMap::new(),
+                zram_ratios: std::collections::BTreeMap::new(),
+                interval_seconds: Some(1.0),
+                reliable: false,
+            },
+            cpu_psi_some_10: Some(0.0),
+            cpu_psi_full_10: None,
+            cpu_utilization_pct: Some(10.0),
+            io_psi_some_10: Some(0.0),
+            io_psi_full_10: None,
+            mem_available_bytes: Some(3 * 1024 * 1024 * 1024),
+            mem_total_bytes: Some(4 * 1024 * 1024 * 1024),
+            cgroup_memory_current_bytes: Some(64 * 1024 * 1024),
+            cpu_pressure_reliable: true,
+            io_pressure_reliable: true,
+            memory_pressure_reliable: false,
+            telemetry_age_ms: 0,
+            limitations: vec!["target memory evidence unavailable".into()],
+        };
+        let snapshot = xynoos_pressureiq::system::collect_system();
+        let mut backend = CountingBackend {
+            identity_calls: 0,
+            current_reads: 0,
+            writes: 0,
+        };
+
+        let output = daemon
+            .step_multi_resource(&multi, Some(&snapshot), Some(&mut backend))
+            .unwrap();
+
+        assert_eq!(backend.identity_calls, 0);
+        assert_eq!(backend.current_reads, 0);
+        assert_eq!(backend.writes, 0);
+        assert!(output
+            .last_error
+            .as_deref()
+            .is_some_and(|error| error.contains("memory telemetry is incomplete or unreliable")));
+        assert_eq!(output.cycles_failed, 1);
     }
 
     #[test]
