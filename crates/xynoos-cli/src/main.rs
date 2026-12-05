@@ -574,6 +574,13 @@ fn config_command(args: &[String]) -> Result<(), Box<dyn Error>> {
 }
 
 fn daemon_command(args: &[String]) -> Result<(), Box<dyn Error>> {
+    const USAGE: &str = "usage: xynoos daemon [--mode observe-only|advisory|transactional] [--interval-ms N] [--max-cycles N] [--pid-file PATH | --no-pid-file] [--auth-file PATH] [--cgroup-target PATH] [--journal-file PATH] [--active-interventions-file PATH] [--status] [--human] [--json]";
+    if args.len() == 1 && matches!(args[0].as_str(), "--help" | "-h" | "help") {
+        println!("{USAGE}");
+        println!("Mode defaults to observe-only. continuous-adaptive is unavailable until sustained production interventions are integrated and qualified.");
+        return Ok(());
+    }
+
     let mut mode = xynoos_aura::DaemonMode::ObserveOnly;
     let mut interval_ms = 5000u64;
     let mut max_cycles = None;
@@ -643,7 +650,7 @@ fn daemon_command(args: &[String]) -> Result<(), Box<dyn Error>> {
             "--status" => status = true,
             "--human" => human = true,
             "--json" => human = false,
-            _ => return Err("usage: daemon [--mode observe-only|advisory|transactional] [--interval-ms N] [--max-cycles N] [--pid-file PATH | --no-pid-file] [--auth-file PATH] [--cgroup-target PATH] [--journal-file PATH] [--active-interventions-file PATH] [--status] [--human] [--json]".into()),
+            _ => return Err(USAGE.into()),
         }
         i += 1;
     }

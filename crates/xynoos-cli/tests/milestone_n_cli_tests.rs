@@ -161,6 +161,32 @@ fn test_cli_daemon_status_json() {
 }
 
 #[test]
+fn test_cli_daemon_help_succeeds_and_reports_supported_modes() {
+    let output = Command::new(target_bin())
+        .args(["daemon", "--help"])
+        .output()
+        .expect("Failed to execute daemon help");
+
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("usage: xynoos daemon"));
+    assert!(stdout.contains("observe-only|advisory|transactional"));
+    assert!(stdout.contains("continuous-adaptive is unavailable"));
+}
+
+#[test]
+fn test_cli_help_lists_daemon_as_an_engineering_command() {
+    let output = Command::new(target_bin())
+        .arg("help")
+        .output()
+        .expect("Failed to execute general help");
+
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("Engineering commands: daemon --help"));
+}
+
+#[test]
 fn test_cli_daemon_rejects_unqualified_continuous_adaptive_mode() {
     let output = Command::new(target_bin())
         .args([
