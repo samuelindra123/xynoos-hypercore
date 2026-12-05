@@ -3,7 +3,7 @@
 use crate::{parse_psi, read, workload, Error, Psi};
 use std::{
     fs::{self, File},
-    io::Read,
+    io::{self, Read},
     os::unix::fs::MetadataExt,
     path::{Component, Path, PathBuf},
     time::{Duration, Instant},
@@ -56,8 +56,8 @@ impl CgroupTelemetryFile {
 /// configured path still identifies the same cgroup before and after each sample.
 pub trait CgroupTelemetrySource {
     fn cgroup_path(&self) -> &Path;
-    fn cgroup_identity(&self) -> Result<CgroupIdentity, String>;
-    fn read_cgroup_file(&self, file: CgroupTelemetryFile) -> Result<String, String>;
+    fn cgroup_identity(&self) -> Result<CgroupIdentity, Error>;
+    fn read_cgroup_file(&self, file: CgroupTelemetryFile) -> Result<String, Error>;
 }
 
 /// Path-based source for read-only diagnostics and fixtures. Production mutation paths should
@@ -71,10 +71,12 @@ impl PathCgroupTelemetrySource {
         Self { path: path.into() }
     }
 
-    fn identity(&self) -> Result<CgroupIdentity, String> {
-        let metadata = fs::symlink_metadata(&self.path).map_err(|error| error.to_string())?;
+    fn identity(&self) -> Result<CgroupIdentity, Error> {
+        let metadata = fs::symlink_metadata(&self.path).map_err(map_cgroup_io_error)?;
         if metadata.file_type().is_symlink() || !metadata.is_dir() {
-            return Err("cgroup telemetry target is not a directory".into());
+            return Err(Error::Malformed(
+                "cgroup telemetry target is not a directory".into(),
+            ));
         }
         Ok(CgroupIdentity {
             path: self.path.clone(),
@@ -83,18 +85,25 @@ impl PathCgroupTelemetrySource {
         })
     }
 
-    fn read_bounded(&self, file: CgroupTelemetryFile) -> Result<String, String> {
-        let mut f =
-            File::open(self.path.join(file.file_name())).map_err(|error| error.to_string())?;
+    fn read_bounded(&self, file: CgroupTelemetryFile) -> Result<String, Error> {
+        let mut f = File::open(self.path.join(file.file_name())).map_err(map_cgroup_io_error)?;
         let mut text = String::new();
         f.by_ref()
             .take(1_048_577)
             .read_to_string(&mut text)
-            .map_err(|error| error.to_string())?;
+            .map_err(map_cgroup_io_error)?;
         if text.len() > 1_048_576 {
-            return Err("cgroup telemetry file exceeds size bound".into());
+            return Err(Error::Bounds);
         }
         Ok(text)
+    }
+}
+
+fn map_cgroup_io_error(error: io::Error) -> Error {
+    match error.kind() {
+        io::ErrorKind::NotFound => Error::Unsupported,
+        io::ErrorKind::PermissionDenied => Error::Permission,
+        _ => Error::Io(error.kind().to_string()),
     }
 }
 
@@ -103,16 +112,18 @@ impl CgroupTelemetrySource for PathCgroupTelemetrySource {
         &self.path
     }
 
-    fn cgroup_identity(&self) -> Result<CgroupIdentity, String> {
+    fn cgroup_identity(&self) -> Result<CgroupIdentity, Error> {
         self.identity()
     }
 
-    fn read_cgroup_file(&self, file: CgroupTelemetryFile) -> Result<String, String> {
+    fn read_cgroup_file(&self, file: CgroupTelemetryFile) -> Result<String, Error> {
         let before = self.identity()?;
         let text = self.read_bounded(file)?;
         let after = self.identity()?;
         if before != after {
-            return Err("cgroup telemetry target changed during read".into());
+            return Err(Error::Malformed(
+                "cgroup telemetry target changed during read".into(),
+            ));
         }
         Ok(text)
     }

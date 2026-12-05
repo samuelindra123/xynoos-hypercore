@@ -15,6 +15,7 @@ use std::{
 use xynoos_pressureiq::{
     cgroup_pressure::{CgroupIdentity, CgroupTelemetryFile, CgroupTelemetrySource},
     system::SystemSnapshot,
+    Error,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -784,8 +785,8 @@ impl CgroupTelemetrySource for WorkloadCgroup {
         &self.target_path
     }
 
-    fn cgroup_identity(&self) -> Result<CgroupIdentity, String> {
-        let identity = self.validated_identity()?;
+    fn cgroup_identity(&self) -> Result<CgroupIdentity, Error> {
+        let identity = self.validated_identity().map_err(Error::Malformed)?;
         Ok(CgroupIdentity {
             path: self.target_path.clone(),
             device: identity.device,
@@ -793,7 +794,7 @@ impl CgroupTelemetrySource for WorkloadCgroup {
         })
     }
 
-    fn read_cgroup_file(&self, file: CgroupTelemetryFile) -> Result<String, String> {
+    fn read_cgroup_file(&self, file: CgroupTelemetryFile) -> Result<String, Error> {
         let name = match file {
             CgroupTelemetryFile::CpuPressure => c"cpu.pressure",
             CgroupTelemetryFile::MemoryPressure => c"memory.pressure",
@@ -807,7 +808,7 @@ impl CgroupTelemetrySource for WorkloadCgroup {
             CgroupTelemetryFile::MemoryStat => c"memory.stat",
             CgroupTelemetryFile::MemoryEvents => c"memory.events",
         };
-        let before = self.validated_identity()?;
+        let before = self.validated_identity().map_err(Error::Malformed)?;
         let max_bytes = if matches!(
             file,
             CgroupTelemetryFile::MemoryStat | CgroupTelemetryFile::MemoryEvents
@@ -816,10 +817,12 @@ impl CgroupTelemetrySource for WorkloadCgroup {
         } else {
             4096
         };
-        let text = read_at_bounded(&self.dir, name, max_bytes)?;
-        let after = self.validated_identity()?;
+        let text = read_at_bounded(&self.dir, name, max_bytes).map_err(Error::Io)?;
+        let after = self.validated_identity().map_err(Error::Malformed)?;
         if before != after {
-            return Err("workload cgroup identity changed during telemetry read".into());
+            return Err(Error::Malformed(
+                "workload cgroup identity changed during telemetry read".into(),
+            ));
         }
         Ok(text)
     }
