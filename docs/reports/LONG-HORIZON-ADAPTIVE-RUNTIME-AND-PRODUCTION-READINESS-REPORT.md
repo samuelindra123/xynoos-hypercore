@@ -1,7 +1,7 @@
 # Laporan Teknik: Efektivitas Runtime Adaptif, Distribusi, dan Kesiapan Rilis XYNOOS HyperCore
 
-Tanggal audit: **2026-12-05**  
-Bahasa: Indonesia  
+Tanggal audit: **2026-12-05**
+Bahasa: Indonesia
 Status produk: **Experimental preview; belum production-ready**
 
 ## Ringkasan keputusan
@@ -101,7 +101,7 @@ Di 40 trial benchmark-lease, ada perubahan kontrol kernel cgroup yang terukur. S
 
 Ini **tidak** membuktikan daemon produksi menerima exact authorization, melakukan mutasi, menahan lease, membaca progress foreground/background, menilai efektivitas, menangani pencabutan, atau memulihkan setelah SIGKILL. Unit/integration CI menguji primitive transaksi dan recovery terisolasi, bukan pengganti pengujian daemon produksi.
 
-Audit source menemukan bahwa jalur transactional daemon beroperasi sebagai transaksi singkat yang diverifikasi lalu dipulihkan; coordinator lease berkelanjutan tidak dimulai oleh jalur itu. Daemon juga belum memiliki CLI yang membuat grant terikat ke satu target cgroup. Tekanan yang digunakan untuk policy berasal dari telemetry global; telemetry PSI target cgroup belum menjadi dasar keputusan runtime. Mengubah threshold untuk memaksa aksi tidak aman dan tidak dilakukan.
+Audit source menemukan bahwa jalur transactional daemon menjalankan `transaction::run`, yaitu transaksi singkat yang diverifikasi lalu dipulihkan segera. `ContinuousCoordinator` memang dibuat dan dievaluasi tiap siklus, tetapi jalur produksi tidak memanggil `record_and_persist_intervention`; karena itu tidak ada sustained lease aktif untuk dinilai. API `SustainedLease` dan durable-ledger helpers belum dirangkai ke mode CLI continuous-adaptive. Daemon juga belum memiliki CLI yang membuat grant terikat ke satu target cgroup. Tekanan yang digunakan untuk memilih action dan menilai PSI berasal dari telemetry `/proc` global; PSI target cgroup belum menjadi dasar keputusan runtime. Mengubah threshold untuk memaksa aksi tidak aman dan tidak dilakukan.
 
 ## G. Overhead runtime dan soak
 
