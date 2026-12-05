@@ -107,21 +107,16 @@ pub fn collect_multi_resource_with_source(
     cgroup_source: Option<&dyn CgroupTelemetrySource>,
 ) -> MultiResourceSnapshot {
     let start = Instant::now();
-    let source_identity_before = cgroup_source.map(|source| {
-        source
-            .cgroup_identity()
-            .map_err(|error| Error::Malformed(error))
-    });
+    let source_identity_before =
+        cgroup_source.map(|source| source.cgroup_identity().map_err(Error::Malformed));
     let memory_snap = cgroup_source
         .is_none()
         .then(|| crate::collect_from(proc_root));
 
     let read_target_file = |file: CgroupTelemetryFile| {
-        cgroup_source.ok_or(Error::Unsupported).and_then(|source| {
-            source
-                .read_cgroup_file(file)
-                .map_err(|error| Error::Io(error))
-        })
+        cgroup_source
+            .ok_or(Error::Unsupported)
+            .and_then(|source| source.read_cgroup_file(file).map_err(Error::Io))
     };
     let read_target_psi =
         |file: CgroupTelemetryFile| read_target_file(file).and_then(|text| parse_psi(&text));
@@ -194,11 +189,8 @@ pub fn collect_multi_resource_with_source(
         })
         .unwrap_or(Err(Error::Unsupported));
 
-    let source_identity_after = cgroup_source.map(|source| {
-        source
-            .cgroup_identity()
-            .map_err(|error| Error::Malformed(error))
-    });
+    let source_identity_after =
+        cgroup_source.map(|source| source.cgroup_identity().map_err(Error::Malformed));
     let cgroup_identity = match (source_identity_before, source_identity_after) {
         (None, None) => None,
         (Some(Ok(before)), Some(Ok(after))) if before == after => Some(Ok(after)),
