@@ -75,6 +75,10 @@ jobs:
               --out-dir qualification-results \
               --trials "${TRIALS:-5}" \
               --profiles profile_b_4cpu_384mib_workload_cgroup
+            python3 scripts/continuous_adaptive_cli_lab.py \
+              --cgroup-parent "$PARENT/lab-parent" \
+              --xynoos-bin target/release/xynoos \
+              --out-dir qualification-results/continuous-adaptive-cli
           '
       - name: Validate workload trial identity and safe lease restoration
         env:
