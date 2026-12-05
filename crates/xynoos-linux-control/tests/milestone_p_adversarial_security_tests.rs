@@ -261,7 +261,7 @@ fn test_runtime_authorization_requires_exact_scope() {
     assert!(!auth.is_target_allowed(
         &RuntimeCgroupIdentity::new("system.slice/xynoos.service", 1, 2).unwrap()
     ));
-    assert!(!auth.is_target_allowed(&RuntimeCgroupIdentity::new("*", 1, 2).unwrap()));
+    assert!(RuntimeCgroupIdentity::new("*", 1, 2).is_err());
 
     let mut multi_target = auth.clone();
     multi_target
