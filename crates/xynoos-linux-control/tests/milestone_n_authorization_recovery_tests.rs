@@ -4,8 +4,8 @@
 use std::fs;
 use xynoos_linux_control::config::{
     ActionClassification, AuthorizationScope, ConfigExecutor, ConfigurationAction,
-    PersistenceRequirement, ReversalProcedure, RuntimeAuthorizationContract, SetupAuthorization,
-    TypedMutation, VerificationProcedure, CONFIG_ACTION_SCHEMA_VERSION,
+    PersistenceRequirement, ReversalProcedure, RuntimeAuthorizationContract, RuntimeCgroupIdentity,
+    SetupAuthorization, TypedMutation, VerificationProcedure, CONFIG_ACTION_SCHEMA_VERSION,
 };
 use xynoos_pressureiq::discovery::types::{
     ConfidenceLevel, ConfigurationOwnership, PrivilegeLevel, ReversibilityGuarantee,
@@ -18,33 +18,26 @@ fn test_runtime_authorization_contract_lifecycle() {
     let auth_path = temp_dir.join("authorization.json");
 
     let now_ms = 1_000_000u64;
+    let target = RuntimeCgroupIdentity::new("/sys/fs/cgroup/xynoos.slice", 7, 11).unwrap();
     let mut auth =
         RuntimeAuthorizationContract::new("operator", "test-plan-fingerprint", now_ms, 300_000)
-            .with_exact_target_identity("/sys/fs/cgroup/xynoos.slice")
+            .with_exact_target_identity(target.clone())
             .unwrap();
 
     // Target identity matching
-    assert!(auth.is_target_allowed("/sys/fs/cgroup/xynoos.slice"));
+    assert!(auth.is_target_allowed(&target));
+    let recreated = RuntimeCgroupIdentity::new("xynoos.slice", 7, 12).unwrap();
+    assert!(!auth.is_target_allowed(&recreated));
     assert!(auth.is_control_allowed("cpu.weight"));
     assert!(auth.is_control_allowed("memory.high"));
     assert!(!auth.is_control_allowed("arbitrary.root.setting"));
 
     // Check intervention permission
-    let check = auth.can_intervene(
-        "cpu.weight",
-        "/sys/fs/cgroup/xynoos.slice",
-        60,
-        now_ms + 1000,
-    );
+    let check = auth.can_intervene("cpu.weight", &target, 60, now_ms + 1000);
     assert!(check.is_ok());
 
     // Expiration check
-    let expired = auth.can_intervene(
-        "cpu.weight",
-        "/sys/fs/cgroup/xynoos.slice",
-        60,
-        now_ms + 400_000,
-    );
+    let expired = auth.can_intervene("cpu.weight", &target, 60, now_ms + 400_000);
     assert!(expired.is_err());
     assert!(expired.unwrap_err().contains("expired"));
 
@@ -53,12 +46,7 @@ fn test_runtime_authorization_contract_lifecycle() {
     assert!(auth.is_revoked);
     assert!(!auth.is_control_allowed("cpu.weight"));
 
-    let revoked_check = auth.can_intervene(
-        "cpu.weight",
-        "/sys/fs/cgroup/xynoos.slice",
-        60,
-        now_ms + 1000,
-    );
+    let revoked_check = auth.can_intervene("cpu.weight", &target, 60, now_ms + 1000);
     assert!(revoked_check.is_err());
     assert!(revoked_check.unwrap_err().contains("revoked"));
 

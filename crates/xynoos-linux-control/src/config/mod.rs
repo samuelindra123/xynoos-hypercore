@@ -20,7 +20,8 @@ pub use action::{
     CONFIG_ACTION_SCHEMA_VERSION,
 };
 pub use authorization::{
-    RuntimeAuthorizationContract, SetupAuthorization, RUNTIME_AUTH_SCHEMA_VERSION,
+    RuntimeAuthorizationContract, RuntimeCgroupIdentity, SetupAuthorization,
+    RUNTIME_AUTH_SCHEMA_VERSION,
 };
 pub use cpu_planner::{CpuPlanner, CpuProfile};
 pub use executor::{ActionResult, ConfigExecutor, ExecutionSummary, RollbackSummary};

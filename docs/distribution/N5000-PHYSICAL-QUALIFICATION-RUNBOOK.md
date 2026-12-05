@@ -19,11 +19,14 @@ eligible for installation**. Do not treat it as the physical candidate.
 
 The package installs `/usr/bin/xynoos` and documentation only. It has no
 `xynoosd` executable, service unit, maintainer scripts, or automatic service
-activation. The CLI accepts `transactional` and `continuous-adaptive` modes,
-but there is no supported exact-target grant-generation command. The production
-daemon path has not demonstrated a sustained, closed-loop adaptive lease under
-real workload contention. **Stage J is BLOCKED / DO NOT RUN.** Do not handcraft
-an authorization contract or substitute direct cgroup writes.
+activation. The CLI can create an explicit grant bound to one user-owned
+delegated cgroup's path, device, and inode, but a grant does not demonstrate a
+sustained, closed-loop adaptive lease under real workload contention. The
+production daemon remains unqualified for that behavior. **Stage J is BLOCKED /
+DO NOT RUN.** Do not handcraft an authorization contract or substitute direct
+cgroup writes. The grant command does not install, start, or authorize a system
+service; on a non-root invocation it requires a user-private `--state-dir` (the
+default `/var/lib/xynoos` is system-owned).
 
 ## Current read-only host baseline
 
@@ -235,13 +238,15 @@ not prove that a kernel change was authorized, applied, effective, or restored.
 
 ### Stage J: Authorized adaptive runtime
 
-**Status: BLOCKED / DO NOT RUN.** The CLI has no supported exact-target grant
-creation command, no packaged service/delegation path, and no qualified production
+**Status: BLOCKED / DO NOT RUN.** The CLI has a supported exact-target grant
+command, but there is no qualified production sustained-lease path or
 closed-loop adaptive intervention. Do not run `transactional` or
 `continuous-adaptive`, create an authorization JSON file by hand, or write cgroup
-controls directly. Reopen this stage only after Issue #141 records a reviewed
-delegation design, exact-target authorization flow, real production-daemon
-mutation/readback/restoration evidence, and safe closed-loop workload evaluation.
+controls directly. The grant itself is an explicit authorization action and is
+not included in this runbook's approved physical stages. Reopen this stage only
+after Issue #141 records the reviewed delegated-cgroup design, grant and revoke
+flow, actual production-daemon mutation/readback/restoration evidence, and safe
+closed-loop workload evaluation.
 
 ### Stage K: Normal workload observation
 

@@ -4,7 +4,7 @@
 use crate::telemetry_scheduler::TelemetrySample;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
-use xynoos_linux_control::config::RuntimeAuthorizationContract;
+use xynoos_linux_control::config::{RuntimeAuthorizationContract, RuntimeCgroupIdentity};
 
 pub const COORDINATOR_SCHEMA_VERSION: u32 = 1;
 const MAX_INTERVENTION_HISTORY: usize = 32;
@@ -129,7 +129,7 @@ impl ContinuousCoordinator {
     /// Multi-resource arbitration: evaluate whether an intervention is justified and safe.
     pub fn can_intervene(
         &mut self,
-        target_id: &str,
+        target_id: &RuntimeCgroupIdentity,
         control: &str,
         sample: &TelemetrySample,
         auth: &RuntimeAuthorizationContract,

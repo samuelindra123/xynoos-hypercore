@@ -20,7 +20,8 @@ use std::{
 use xynoos_core::{MemoryPressure, MigrationBudget, ResourcePressureLevel};
 use xynoos_hypermemory::{ClusterStore, PageStore};
 use xynoos_linux_control::{
-    transaction::{self, Backend, Outcome},
+    config::RuntimeCgroupIdentity,
+    transaction::{self, Backend, Identity, Outcome},
     Action, MAX_HIGH_BYTES, MAX_LOW_BYTES,
 };
 use xynoos_pressureiq::{
@@ -50,7 +51,10 @@ fn process_start_ticks(pid: u32) -> Option<u64> {
     after.split_whitespace().nth(19)?.parse::<u64>().ok()
 }
 
-fn runtime_target_identity(path: &Path) -> Result<String, String> {
+fn runtime_target_identity(
+    path: &Path,
+    backend_identity: Identity,
+) -> Result<RuntimeCgroupIdentity, String> {
     let root = Path::new("/sys/fs/cgroup");
     let relative = path
         .strip_prefix(root)
@@ -59,7 +63,10 @@ fn runtime_target_identity(path: &Path) -> Result<String, String> {
         .to_str()
         .filter(|value| !value.is_empty())
         .ok_or_else(|| "runtime target has no canonical cgroup identity".to_string())?;
-    xynoos_linux_control::config::fs_safety::validate_cgroup_path(relative).map_err(str::to_string)
+    let path = xynoos_linux_control::config::fs_safety::validate_cgroup_path(relative)
+        .map_err(str::to_string)?;
+    RuntimeCgroupIdentity::new(path, backend_identity.device, backend_identity.inode)
+        .map_err(str::to_string)
 }
 
 fn authorize_runtime_intervention(
@@ -68,13 +75,14 @@ fn authorize_runtime_intervention(
     authorization: &xynoos_linux_control::config::RuntimeAuthorizationContract,
     action: Action,
     sample: &crate::telemetry_scheduler::TelemetrySample,
+    backend_identity: Identity,
     now_ms: u64,
-) -> Result<String, String> {
+) -> Result<RuntimeCgroupIdentity, String> {
     let target_id = config
         .cgroup_target
         .as_deref()
         .ok_or_else(|| "transactional runtime has no configured cgroup target".to_string())
-        .and_then(runtime_target_identity)?;
+        .and_then(|path| runtime_target_identity(path, backend_identity))?;
     coordinator
         .can_intervene(
             &target_id,
@@ -1130,6 +1138,7 @@ impl AuraDaemon {
                                         &self.runtime_auth,
                                         action,
                                         &authorization_sample,
+                                        id,
                                         authorization_time_ms,
                                     );
 
@@ -2157,7 +2166,7 @@ mod tests {
             now_ms,
             60_000,
         )
-        .with_exact_target_identity("xynoos-test.scope")
+        .with_exact_target_identity(RuntimeCgroupIdentity::new("xynoos-test.scope", 1, 2).unwrap())
         .unwrap();
 
         let multi = MultiResourceDiagnosis {
@@ -2383,6 +2392,7 @@ mod tests {
             &xynoos_linux_control::config::RuntimeAuthorizationContract::default(),
             action,
             &sample,
+            Identity::new(1, 2, 3),
             now_ms,
         )
         .is_err());
@@ -2393,7 +2403,7 @@ mod tests {
             now_ms,
             60_000,
         )
-        .with_exact_target_identity("xynoos-test.scope")
+        .with_exact_target_identity(RuntimeCgroupIdentity::new("xynoos-test.scope", 1, 2).unwrap())
         .unwrap();
         assert_eq!(
             authorize_runtime_intervention(
@@ -2402,10 +2412,11 @@ mod tests {
                 &authorization,
                 action,
                 &sample,
+                Identity::new(1, 2, 3),
                 now_ms + 20_000,
             )
             .unwrap(),
-            "xynoos-test.scope"
+            RuntimeCgroupIdentity::new("xynoos-test.scope", 1, 2).unwrap()
         );
 
         daemon.config.cgroup_target = Some(PathBuf::from("/sys/fs/cgroup/other.scope"));
@@ -2415,6 +2426,7 @@ mod tests {
             &authorization,
             action,
             &sample,
+            Identity::new(1, 2, 3),
             now_ms + 40_000,
         )
         .is_err());
