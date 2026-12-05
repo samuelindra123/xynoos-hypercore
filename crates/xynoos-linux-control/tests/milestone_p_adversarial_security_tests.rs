@@ -32,8 +32,8 @@ use xynoos_linux_control::{
         },
         ActionClassification, AuthorizationScope, ConfigExecutor, ConfigJournal, ConfigSubsystem,
         ConfigurationAction, OwnershipLedger, PersistenceRequirement, ReversalProcedure,
-        RuntimeAuthorizationContract, SetupAuthorization, TypedMutation, VerificationProcedure,
-        CONFIG_ACTION_SCHEMA_VERSION,
+        RuntimeAuthorizationContract, RuntimeCgroupIdentity, SetupAuthorization, TypedMutation,
+        VerificationProcedure, CONFIG_ACTION_SCHEMA_VERSION,
     },
     service::ServiceAdapter,
 };
@@ -196,11 +196,12 @@ fn test_expired_authorization_contract_rejected() {
     assert_eq!(res.unwrap_err(), "Authorization token has expired");
 
     // Runtime contract expiration
+    let target = RuntimeCgroupIdentity::new("user.slice/user-1000.slice", 1, 2).unwrap();
     let runtime_auth = RuntimeAuthorizationContract::new("operator", "fp", now, 5_000)
-        .with_exact_target_identity("user.slice/user-1000.slice")
+        .with_exact_target_identity(target.clone())
         .unwrap();
     assert!(runtime_auth
-        .can_intervene("cpu.weight", "user.slice/user-1000.slice", 60, now + 5001)
+        .can_intervene("cpu.weight", &target, 60, now + 5001)
         .is_err());
 }
 
@@ -208,19 +209,20 @@ fn test_expired_authorization_contract_rejected() {
 #[test]
 fn test_revoked_contract_halts_interventions() {
     let now = 400_000u64;
+    let target = RuntimeCgroupIdentity::new("user.slice/user-1000.slice", 1, 2).unwrap();
     let mut runtime_auth = RuntimeAuthorizationContract::new("operator", "fp", now, 60_000)
-        .with_exact_target_identity("user.slice/user-1000.slice")
+        .with_exact_target_identity(target.clone())
         .unwrap();
     assert!(runtime_auth
-        .can_intervene("cpu.weight", "user.slice/user-1000.slice", 60, now + 1000)
+        .can_intervene("cpu.weight", &target, 60, now + 1000)
         .is_ok());
 
     runtime_auth.revoke("Operator emergency revocation");
     assert!(runtime_auth.is_revoked);
     assert!(runtime_auth
-        .can_intervene("cpu.weight", "user.slice/user-1000.slice", 60, now + 1000)
+        .can_intervene("cpu.weight", &target, 60, now + 1000)
         .is_err());
-    assert!(!runtime_auth.is_target_allowed("user.slice/user-1000.slice"));
+    assert!(!runtime_auth.is_target_allowed(&target));
     assert!(!runtime_auth.is_control_allowed("cpu.weight"));
 }
 
@@ -228,26 +230,38 @@ fn test_revoked_contract_halts_interventions() {
 #[test]
 fn test_runtime_authorization_requires_exact_scope() {
     let now = 500_000u64;
+    let target = RuntimeCgroupIdentity::new("user.slice/user-1000.slice", 1, 2).unwrap();
     let auth = RuntimeAuthorizationContract::new("operator", "fp", now, 60_000)
-        .with_exact_target_identity("user.slice/user-1000.slice")
+        .with_exact_target_identity(target.clone())
         .unwrap();
     assert!(auth.has_exact_target_binding());
     assert!(!RuntimeAuthorizationContract::default().has_exact_target_binding());
 
     // Root escapes and malformed identities must be rejected.
-    assert!(!auth.is_target_allowed(""));
-    assert!(!auth.is_target_allowed("/"));
-    assert!(!auth.is_target_allowed("/sys/fs/cgroup"));
-    assert!(!auth.is_target_allowed("user.slice/../root"));
-    assert!(!auth.is_target_allowed("user.slice/../../etc/shadow"));
-    assert!(!auth.is_target_allowed("user.slice//double-slash"));
-    assert!(!auth.is_target_allowed("user.slice/null\0byte"));
+    for invalid in [
+        "",
+        "/",
+        "/sys/fs/cgroup",
+        "user.slice/../root",
+        "user.slice/../../etc/shadow",
+        "user.slice//double-slash",
+        "user.slice/null\0byte",
+    ] {
+        assert!(RuntimeCgroupIdentity::new(invalid, 1, 2).is_err());
+    }
 
     // Only the exact explicitly bound target is allowed; sibling/system targets are denied.
-    assert!(auth.is_target_allowed("user.slice/user-1000.slice"));
-    assert!(!auth.is_target_allowed("user.slice/user-1001.slice"));
-    assert!(!auth.is_target_allowed("system.slice/xynoos.service"));
-    assert!(!auth.is_target_allowed("*"));
+    assert!(auth.is_target_allowed(&target));
+    assert!(!auth.is_target_allowed(
+        &RuntimeCgroupIdentity::new("user.slice/user-1000.slice", 1, 3).unwrap()
+    ));
+    assert!(!auth.is_target_allowed(
+        &RuntimeCgroupIdentity::new("user.slice/user-1001.slice", 1, 2).unwrap()
+    ));
+    assert!(!auth.is_target_allowed(
+        &RuntimeCgroupIdentity::new("system.slice/xynoos.service", 1, 2).unwrap()
+    ));
+    assert!(RuntimeCgroupIdentity::new("*", 1, 2).is_err());
 
     let mut multi_target = auth.clone();
     multi_target
@@ -255,7 +269,27 @@ fn test_runtime_authorization_requires_exact_scope() {
         .push("user.slice/user-1001.slice".into());
     assert!(!multi_target.has_exact_target_binding());
     assert!(multi_target
-        .can_intervene("memory.low", "user.slice/user-1000.slice", 60, now + 1)
+        .can_intervene("memory.low", &target, 60, now + 1)
+        .is_err());
+
+    let mut legacy_path_only = auth.clone();
+    legacy_path_only.schema_version = 1;
+    legacy_path_only.target_identity = None;
+    legacy_path_only
+        .allowed_target_identities
+        .push("user.slice/user-1000.slice".into());
+    assert!(!legacy_path_only.has_exact_target_binding());
+    assert!(legacy_path_only
+        .can_intervene("memory.low", &target, 60, now + 1)
+        .is_err());
+    assert!(!legacy_path_only.is_control_allowed("memory.low"));
+
+    let mut malformed_identity = auth.clone();
+    malformed_identity.target_identity.as_mut().unwrap().device = 0;
+    assert!(!malformed_identity.has_exact_target_binding());
+    assert!(!malformed_identity.is_control_allowed("memory.low"));
+    assert!(malformed_identity
+        .can_intervene("memory.low", &target, 60, now + 1)
         .is_err());
 }
 

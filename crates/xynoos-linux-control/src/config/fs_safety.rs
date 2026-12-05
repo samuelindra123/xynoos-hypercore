@@ -223,7 +223,9 @@ pub fn validate_cgroup_path(path: &str) -> Result<String, &'static str> {
         }
         if !segment
             .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_')
+            // `@` is required by systemd's user-runtime cgroup names (for example
+            // `user@1000.service`). It remains a literal character within one segment.
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '@'))
         {
             return Err("Cgroup path segment contains invalid characters");
         }
@@ -289,6 +291,9 @@ mod tests {
         assert!(validate_cgroup_path("/sys/fs/cgroup").is_err());
         assert!(validate_cgroup_path("user.slice/../root").is_err());
         assert!(validate_cgroup_path("user.slice/user-1000.slice").is_ok());
+        assert!(
+            validate_cgroup_path("user.slice/user@1000.service/app.slice/xynoos-workload").is_ok()
+        );
         assert_eq!(
             validate_cgroup_path("/user.slice/session-1.scope/").unwrap(),
             "user.slice/session-1.scope"

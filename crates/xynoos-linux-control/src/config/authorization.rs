@@ -8,7 +8,7 @@ use super::{
 use serde::{Deserialize, Serialize};
 use std::{io, path::Path};
 
-pub const RUNTIME_AUTH_SCHEMA_VERSION: u32 = 1;
+pub const RUNTIME_AUTH_SCHEMA_VERSION: u32 = 2;
 pub const MAX_SETUP_AUTH_DURATION_MS: u64 = 3_600_000; // Max 1 hour for setup authorization tokens
 pub const MAX_RUNTIME_AUTH_DURATION_MS: u64 = 7 * 24 * 3600 * 1000; // Max 7 days for daemon contracts
 
@@ -97,6 +97,35 @@ impl SetupAuthorization {
     }
 }
 
+/// Identity of one concrete cgroup v2 target. A path alone is not sufficient because a
+/// cgroup can be removed and recreated at the same path.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RuntimeCgroupIdentity {
+    pub path: String,
+    pub device: u64,
+    pub inode: u64,
+}
+
+impl RuntimeCgroupIdentity {
+    pub fn new(path: impl Into<String>, device: u64, inode: u64) -> Result<Self, &'static str> {
+        let path = validate_cgroup_path(&path.into())?;
+        if device == 0 || inode == 0 {
+            return Err("Runtime cgroup identity requires nonzero device and inode values");
+        }
+        Ok(Self {
+            path,
+            device,
+            inode,
+        })
+    }
+
+    pub fn is_valid(&self) -> bool {
+        self.device != 0
+            && self.inode != 0
+            && validate_cgroup_path(&self.path).is_ok_and(|path| path == self.path)
+    }
+}
+
 /// Strongly typed, bounded runtime authorization contract governing continuous daemon actions.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RuntimeAuthorizationContract {
@@ -104,7 +133,13 @@ pub struct RuntimeAuthorizationContract {
     pub authorized_by: String,
     pub allowed_scopes: Vec<AuthorizationScope>,
     pub allowed_target_types: Vec<String>,
+    /// Legacy path-only scope. Retained for old files to deserialize, but never authorizes
+    /// runtime mutation in schema version 2.
+    #[serde(default)]
     pub allowed_target_identities: Vec<String>,
+    /// Exact cgroup path and inode identity required by schema version 2.
+    #[serde(default)]
+    pub target_identity: Option<RuntimeCgroupIdentity>,
     pub allowed_controls: Vec<String>,
     pub max_cpu_weight: u32,
     pub min_cpu_weight: u32,
@@ -126,6 +161,7 @@ impl Default for RuntimeAuthorizationContract {
             allowed_scopes: Vec::new(),
             allowed_target_types: Vec::new(),
             allowed_target_identities: Vec::new(),
+            target_identity: None,
             allowed_controls: Vec::new(),
             max_cpu_weight: 0,
             min_cpu_weight: 0,
@@ -163,6 +199,7 @@ impl RuntimeAuthorizationContract {
             ],
             allowed_target_types: vec!["cgroup_v2".into()],
             allowed_target_identities: Vec::new(),
+            target_identity: None,
             allowed_controls: vec![
                 "cpu.weight".into(),
                 "memory.low".into(),
@@ -185,51 +222,55 @@ impl RuntimeAuthorizationContract {
     /// intentionally unavailable for runtime kernel mutation.
     pub fn with_exact_target_identity(
         mut self,
-        target_identity: impl Into<String>,
+        target_identity: RuntimeCgroupIdentity,
     ) -> Result<Self, &'static str> {
-        let validated = validate_cgroup_path(&target_identity.into())?;
-        self.allowed_target_identities = vec![validated];
+        if !target_identity.is_valid() {
+            return Err("Runtime authorization target identity is invalid");
+        }
+        self.allowed_target_identities.clear();
+        self.target_identity = Some(target_identity);
         Ok(self)
     }
 
-    /// True only when the contract carries one valid, concrete cgroup identity.
+    /// True only when the current schema carries one valid path/device/inode binding.
     pub fn has_exact_target_binding(&self) -> bool {
-        self.allowed_target_identities.len() == 1
-            && validate_cgroup_path(&self.allowed_target_identities[0]).is_ok()
+        self.schema_version == RUNTIME_AUTH_SCHEMA_VERSION
+            && self.allowed_target_identities.is_empty()
+            && self
+                .target_identity
+                .as_ref()
+                .is_some_and(RuntimeCgroupIdentity::is_valid)
     }
 
     /// Check if a specific control is allowed by this authorization.
     pub fn is_control_allowed(&self, control: &str) -> bool {
-        if self.is_revoked {
+        if self.is_revoked || !self.has_exact_target_binding() {
             return false;
         }
         self.allowed_controls.iter().any(|c| c == control)
     }
 
     /// Check if target identity is covered by authorized identities.
-    pub fn is_target_allowed(&self, target_identity: &str) -> bool {
-        if self.is_revoked {
+    pub fn is_target_allowed(&self, target_identity: &RuntimeCgroupIdentity) -> bool {
+        if self.is_revoked || !self.has_exact_target_binding() || !target_identity.is_valid() {
             return false;
         }
-        let validated_target = match validate_cgroup_path(target_identity) {
-            Ok(v) => v,
-            Err(_) => return false,
-        };
-
-        self.allowed_target_identities.iter().any(|identity| {
-            validate_cgroup_path(identity)
-                .is_ok_and(|authorized_target| authorized_target == validated_target)
-        })
+        self.target_identity.as_ref() == Some(target_identity)
     }
 
     /// Check whether a proposed runtime intervention is permitted.
     pub fn can_intervene(
         &self,
         control: &str,
-        target_identity: &str,
+        target_identity: &RuntimeCgroupIdentity,
         requested_duration_secs: u64,
         now_ms: u64,
     ) -> Result<(), &'static str> {
+        if self.schema_version != RUNTIME_AUTH_SCHEMA_VERSION {
+            return Err(
+                "Runtime authorization schema is unsupported; create a new exact-target grant",
+            );
+        }
         if self.is_revoked {
             return Err("Runtime authorization has been revoked");
         }

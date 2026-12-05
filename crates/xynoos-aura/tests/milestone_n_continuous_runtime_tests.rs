@@ -11,7 +11,7 @@ use xynoos_aura::{
     PollingTier, TelemetrySample, TelemetryScheduler, WorkloadClass, WorkloadController,
     TELEMETRY_SAMPLE_SCHEMA_VERSION,
 };
-use xynoos_linux_control::config::RuntimeAuthorizationContract;
+use xynoos_linux_control::config::{RuntimeAuthorizationContract, RuntimeCgroupIdentity};
 
 #[test]
 fn test_telemetry_scheduler_multi_rate_intervals() {
@@ -116,8 +116,9 @@ fn test_workload_classification_heuristics() {
 #[test]
 fn test_continuous_coordinator_multi_resource_arbitration() {
     let mut coordinator = ContinuousCoordinator::new();
+    let target = RuntimeCgroupIdentity::new("workload", 1, 2).unwrap();
     let auth = RuntimeAuthorizationContract::new("benchmark", "test-plan", 1, 300_000)
-        .with_exact_target_identity("workload")
+        .with_exact_target_identity(target.clone())
         .unwrap();
 
     let mut sample = TelemetrySample {
@@ -152,19 +153,19 @@ fn test_continuous_coordinator_multi_resource_arbitration() {
     };
 
     // Valid intervention
-    let res = coordinator.can_intervene("workload", "cpu.weight", &sample, &auth, 100_000);
+    let res = coordinator.can_intervene(&target, "cpu.weight", &sample, &auth, 100_000);
     assert!(res.is_ok());
 
     // Thermal throttling constraint
     sample.max_cpu_temp_c = Some(88.0);
-    let res = coordinator.can_intervene("workload", "cpu.weight", &sample, &auth, 100_000);
+    let res = coordinator.can_intervene(&target, "cpu.weight", &sample, &auth, 100_000);
     assert!(res.is_err());
     assert!(res.unwrap_err().contains("thermal"));
     sample.max_cpu_temp_c = Some(50.0);
 
     // Severe I/O saturation constraint
     sample.psi_io_some_avg10 = Some(30.0);
-    let res = coordinator.can_intervene("workload", "cpu.weight", &sample, &auth, 100_000);
+    let res = coordinator.can_intervene(&target, "cpu.weight", &sample, &auth, 100_000);
     assert!(res.is_err());
     assert!(res.unwrap_err().contains("I/O saturation"));
     sample.psi_io_some_avg10 = Some(1.0);
@@ -172,7 +173,7 @@ fn test_continuous_coordinator_multi_resource_arbitration() {
     // Low battery constraint
     sample.ac_online = Some(false);
     sample.battery_capacity_pct = Some(12);
-    let res = coordinator.can_intervene("workload", "cpu.weight", &sample, &auth, 100_000);
+    let res = coordinator.can_intervene(&target, "cpu.weight", &sample, &auth, 100_000);
     assert!(res.is_err());
     assert!(res.unwrap_err().contains("low battery"));
     sample.ac_online = Some(true);
@@ -181,7 +182,7 @@ fn test_continuous_coordinator_multi_resource_arbitration() {
     // A completed one-shot transaction still counts toward cooldown/rate limits,
     // even though it is not a sustained intervention lease.
     coordinator.record_intervention_completed(100_000);
-    let res = coordinator.can_intervene("workload", "cpu.weight", &sample, &auth, 100_001);
+    let res = coordinator.can_intervene(&target, "cpu.weight", &sample, &auth, 100_001);
     assert!(res.is_err());
     assert!(res.unwrap_err().contains("Cooldown"));
 }
@@ -189,8 +190,9 @@ fn test_continuous_coordinator_multi_resource_arbitration() {
 #[test]
 fn test_oscillation_circuit_breaker() {
     let mut coordinator = ContinuousCoordinator::new();
+    let target = RuntimeCgroupIdentity::new("target_cgroup", 1, 2).unwrap();
     let auth = RuntimeAuthorizationContract::new("benchmark", "test-plan", 1, 300_000)
-        .with_exact_target_identity("target_cgroup")
+        .with_exact_target_identity(target.clone())
         .unwrap();
 
     let sample = TelemetrySample {
@@ -235,7 +237,7 @@ fn test_oscillation_circuit_breaker() {
     assert_eq!(coordinator.state, CoordinatorState::CoolingDown);
 
     // Can intervene must decline while circuit breaker is tripped
-    let res = coordinator.can_intervene("target_cgroup", "cpu.weight", &sample, &auth, 25_000);
+    let res = coordinator.can_intervene(&target, "cpu.weight", &sample, &auth, 25_000);
     assert!(res.is_err());
     assert!(res.unwrap_err().contains("Circuit breaker"));
 }

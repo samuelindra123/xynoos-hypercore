@@ -141,6 +141,72 @@ fn test_cli_runtime_disable_json() {
 }
 
 #[test]
+fn test_cli_runtime_grant_requires_explicit_authorization() {
+    let output = Command::new(target_bin())
+        .args([
+            "runtime",
+            "grant",
+            "--target",
+            "/sys/fs/cgroup/user.slice/xynoos-workload",
+            "--confirm-target",
+            "/sys/fs/cgroup/user.slice/xynoos-workload",
+            "--control",
+            "memory.low",
+        ])
+        .output()
+        .expect("Failed to execute runtime grant without explicit authorization");
+
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("requires the explicit --authorize flag")
+    );
+}
+
+#[test]
+fn test_cli_runtime_grant_requires_exact_target_confirmation() {
+    let output = Command::new(target_bin())
+        .args([
+            "runtime",
+            "grant",
+            "--authorize",
+            "--target",
+            "/sys/fs/cgroup/user.slice/xynoos-workload",
+            "--confirm-target",
+            "/sys/fs/cgroup/user.slice/other-workload",
+            "--control",
+            "memory.low",
+        ])
+        .output()
+        .expect("Failed to execute runtime grant with a mismatched confirmation");
+
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr)
+        .contains("--confirm-target must exactly match --target"));
+}
+
+#[test]
+fn test_cli_runtime_grant_rejects_unsupported_controls() {
+    let output = Command::new(target_bin())
+        .args([
+            "runtime",
+            "grant",
+            "--authorize",
+            "--target",
+            "/sys/fs/cgroup/user.slice/xynoos-workload",
+            "--confirm-target",
+            "/sys/fs/cgroup/user.slice/xynoos-workload",
+            "--control",
+            "memory.max",
+        ])
+        .output()
+        .expect("Failed to execute runtime grant with an unsupported control");
+
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr)
+        .contains("supported controls: memory.low, memory.high"));
+}
+
+#[test]
 fn test_cli_daemon_status_json() {
     let output = Command::new(target_bin())
         .args(["daemon", "--status"])

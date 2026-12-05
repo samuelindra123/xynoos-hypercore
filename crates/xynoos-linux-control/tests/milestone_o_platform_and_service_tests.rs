@@ -2,7 +2,7 @@
 
 use std::fs;
 use xynoos_linux_control::{
-    config::RuntimeAuthorizationContract,
+    config::{RuntimeAuthorizationContract, RuntimeCgroupIdentity},
     service::{ServiceAdapter, ServiceState},
 };
 use xynoos_pressureiq::{
@@ -133,27 +133,30 @@ fn test_service_adapter_openrc_lifecycle_in_fixture() {
 
 #[test]
 fn test_runtime_target_requires_exact_identity_and_rejects_traversal() {
+    let target = RuntimeCgroupIdentity::new("xynoos/session-1", 1, 2).unwrap();
     let mut auth = RuntimeAuthorizationContract::new("operator", "test-plan", 1, 60_000)
-        .with_exact_target_identity("xynoos/session-1")
+        .with_exact_target_identity(target.clone())
         .unwrap();
 
-    assert!(auth.is_target_allowed("xynoos/session-1"));
-    assert!(!auth.is_target_allowed("xynoos/session-2"));
-    assert!(!auth.is_target_allowed("user.slice/user-1000.slice"));
-    assert!(!auth.is_target_allowed("xynoos/*"));
+    assert!(auth.is_target_allowed(&target));
+    assert!(!auth.is_target_allowed(&RuntimeCgroupIdentity::new("xynoos/session-2", 1, 2).unwrap()));
+    assert!(!auth.is_target_allowed(
+        &RuntimeCgroupIdentity::new("user.slice/user-1000.slice", 1, 2).unwrap()
+    ));
+    assert!(RuntimeCgroupIdentity::new("xynoos/*", 1, 2).is_err());
 
     // Path traversal attacks must be rejected
-    assert!(!auth.is_target_allowed("xynoos/../system.slice"));
-    assert!(!auth.is_target_allowed("user.slice/../../etc/shadow"));
+    assert!(RuntimeCgroupIdentity::new("xynoos/../system.slice", 1, 2).is_err());
+    assert!(RuntimeCgroupIdentity::new("user.slice/../../etc/shadow", 1, 2).is_err());
 
     // Root escapes must be rejected
-    assert!(!auth.is_target_allowed("/"));
-    assert!(!auth.is_target_allowed("/sys/fs/cgroup"));
-    assert!(!auth.is_target_allowed(""));
+    assert!(RuntimeCgroupIdentity::new("/", 1, 2).is_err());
+    assert!(RuntimeCgroupIdentity::new("/sys/fs/cgroup", 1, 2).is_err());
+    assert!(RuntimeCgroupIdentity::new("", 1, 2).is_err());
 
     // Revocation must reject everything
     auth.revoke("test emergency");
-    assert!(!auth.is_target_allowed("xynoos/session-1"));
+    assert!(!auth.is_target_allowed(&target));
 }
 
 #[test]

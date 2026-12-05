@@ -1,14 +1,20 @@
 //! CLI integration for Milestone L reversible memory optimization, configuration engine, and doctor.
 #![forbid(unsafe_code)]
 
-use std::{error::Error, path::PathBuf};
+use std::{
+    error::Error,
+    fs,
+    os::unix::fs::{MetadataExt, PermissionsExt},
+    path::{Component, Path, PathBuf},
+};
 use xynoos_aura::{TelemetryScheduler, WorkloadController};
 use xynoos_linux_control::{
     config::{
         AuthorizationScope, ConfigExecutor, OwnershipLedger, RuntimeAuthorizationContract,
-        SetupAuthorization, WholeSystemPlanner,
+        RuntimeCgroupIdentity, SetupAuthorization, WholeSystemPlanner,
     },
     service::{ServiceAdapter, ServiceState},
+    transaction::Backend,
 };
 use xynoos_pressureiq::{OptimizationPlan, SystemInventory, INVENTORY_SCHEMA_VERSION};
 
@@ -22,6 +28,96 @@ fn human_bytes(b: u64) -> String {
     } else {
         format!("{b} B")
     }
+}
+
+fn ensure_runtime_state_dir(path: &Path) -> Result<(), Box<dyn Error>> {
+    if !path.is_absolute()
+        || path
+            .components()
+            .any(|component| component == Component::ParentDir)
+    {
+        return Err("runtime state directory must be an absolute path without '..'".into());
+    }
+    if path == Path::new("/") {
+        return Err("runtime state directory cannot be the filesystem root".into());
+    }
+    let uid = xynoos_linux_control::current_euid();
+    for ancestor in path.ancestors() {
+        match fs::symlink_metadata(ancestor) {
+            Ok(metadata) => {
+                if metadata.file_type().is_symlink() {
+                    return Err(format!(
+                        "runtime state path contains a symlink: {}",
+                        ancestor.display()
+                    )
+                    .into());
+                }
+                if !metadata.is_dir() {
+                    return Err(format!(
+                        "runtime state path component is not a directory: {}",
+                        ancestor.display()
+                    )
+                    .into());
+                }
+                let shared_sticky_directory = metadata.uid() == 0 && metadata.mode() & 0o1000 != 0;
+                if ancestor != path && metadata.mode() & 0o022 != 0 && !shared_sticky_directory {
+                    return Err(format!(
+                        "runtime state parent is writable by others: {}",
+                        ancestor.display()
+                    )
+                    .into());
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+
+    match fs::symlink_metadata(path) {
+        Ok(metadata) => {
+            if metadata.file_type().is_symlink()
+                || !metadata.is_dir()
+                || metadata.uid() != uid
+                || metadata.mode() & 0o022 != 0
+            {
+                return Err("runtime state directory must be owned by the current user and not writable by others; pass --state-dir to a user-private directory (the default /var/lib/xynoos is system-owned)".into());
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            let parent = path
+                .parent()
+                .ok_or("runtime state directory has no parent")?;
+            let parent_metadata = fs::symlink_metadata(parent)?;
+            if parent_metadata.file_type().is_symlink() || !parent_metadata.is_dir() {
+                return Err("runtime state directory parent must be a real directory".into());
+            }
+            fs::create_dir(path)?;
+            fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
+            let metadata = fs::symlink_metadata(path)?;
+            if metadata.file_type().is_symlink() || metadata.uid() != uid {
+                return Err("runtime state directory ownership changed during creation".into());
+            }
+        }
+        Err(error) => return Err(error.into()),
+    }
+    Ok(())
+}
+
+fn validate_runtime_auth_file(path: &Path) -> Result<(), Box<dyn Error>> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) => {
+            if metadata.file_type().is_symlink()
+                || !metadata.is_file()
+                || metadata.uid() != xynoos_linux_control::current_euid()
+                || metadata.mode() & 0o022 != 0
+            {
+                return Err("existing runtime authorization file is not a safe file owned by the current user".into());
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+    Ok(())
 }
 
 pub struct CliRoots {
@@ -768,13 +864,179 @@ pub fn setup_command(args: &[String]) -> Result<(), Box<dyn Error>> {
     )
 }
 
-/// Handle `xynoos runtime (status | explain | disable) [--json] [--state-dir PATH]`
+/// Handle `xynoos runtime (status | explain | grant | disable) [--json] [--state-dir PATH]`
 pub fn runtime_command(args: &[String]) -> Result<(), Box<dyn Error>> {
     let subcmd = args.first().map(String::as_str);
     let roots = parse_roots(args)?;
     let auth_path = roots.state_dir.join("authorization.json");
 
+    if matches!(subcmd, Some("help" | "--help" | "-h")) {
+        println!("usage: xynoos runtime (status | explain | grant | disable | recover) [--json] [--state-dir PATH]");
+        println!("       xynoos runtime grant --authorize --target PATH --confirm-target PATH --control memory.low|memory.high [--validity-seconds N] [--state-dir USER_PRIVATE_DIR]");
+        return Ok(());
+    }
+
     match subcmd {
+        Some("grant") => {
+            let usage = "usage: xynoos runtime grant --authorize --target PATH --confirm-target PATH --control memory.low|memory.high [--control ...] [--validity-seconds N] [--state-dir PATH] [--json]";
+            let mut target: Option<String> = None;
+            let mut confirmed_target: Option<String> = None;
+            let mut controls = Vec::new();
+            let mut validity_seconds = 900u64;
+            let mut explicitly_authorized = false;
+            let mut i = 1;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--authorize" => explicitly_authorized = true,
+                    "--target" | "--confirm-target" | "--control" | "--validity-seconds"
+                    | "--state-dir" => {
+                        let option = args[i].as_str();
+                        i += 1;
+                        let value = args.get(i).ok_or("runtime grant option is missing a value")?;
+                        match option {
+                            "--target" => target = Some(value.clone()),
+                            "--confirm-target" => confirmed_target = Some(value.clone()),
+                            "--control" => controls.push(value.clone()),
+                            "--validity-seconds" => validity_seconds = value.parse()?,
+                            "--state-dir" => {}
+                            _ => unreachable!(),
+                        }
+                    }
+                    "--json" | "--human" => {}
+                    "--help" | "-h" => {
+                        println!("{usage}");
+                        return Ok(());
+                    }
+                    _ => return Err(usage.into()),
+                }
+                i += 1;
+            }
+            if !explicitly_authorized {
+                return Err("runtime grant requires the explicit --authorize flag".into());
+            }
+            let target_text = target.ok_or("runtime grant requires --target")?;
+            if confirmed_target.as_deref() != Some(target_text.as_str()) {
+                return Err("--confirm-target must exactly match --target".into());
+            }
+            if !(60..=3_600).contains(&validity_seconds) {
+                return Err("runtime grant validity must be between 60 and 3600 seconds".into());
+            }
+            controls.sort();
+            controls.dedup();
+            if controls.is_empty()
+                || controls
+                    .iter()
+                    .any(|control| !matches!(control.as_str(), "memory.low" | "memory.high"))
+            {
+                return Err("runtime grant requires one or more supported controls: memory.low, memory.high".into());
+            }
+
+            let target_path = PathBuf::from(&target_text);
+            if !target_path.is_absolute() {
+                return Err("runtime grant target must be an absolute cgroup path".into());
+            }
+            let cgroup_root = Path::new("/sys/fs/cgroup");
+            let relative = target_path
+                .strip_prefix(cgroup_root)
+                .map_err(|_| "runtime grant target must be inside /sys/fs/cgroup")?;
+            let relative = relative
+                .to_str()
+                .filter(|value| !value.is_empty())
+                .ok_or("runtime grant target has no canonical cgroup identity")?;
+            let cgroup_path = xynoos_linux_control::config::fs_safety::validate_cgroup_path(relative)
+                .map_err(str::to_string)?;
+
+            let mut backend = xynoos_linux_control::transaction::WorkloadCgroup::open(
+                &target_path,
+                explicitly_authorized,
+            )
+            .map_err(|error| format!("runtime grant target validation failed: {error}"))?;
+            let backend_identity = backend
+                .identity()
+                .map_err(|error| format!("runtime grant target identity check failed: {error}"))?;
+            for control in &controls {
+                match control.as_str() {
+                    "memory.low" => backend
+                        .read_low()
+                        .map_err(|error| format!("target does not expose writable memory.low: {error}"))?,
+                    "memory.high" => backend
+                        .read_high()
+                        .map_err(|error| format!("target does not expose writable memory.high: {error}"))?,
+                    _ => unreachable!(),
+                };
+            }
+            let target_identity = RuntimeCgroupIdentity::new(
+                cgroup_path,
+                backend_identity.device,
+                backend_identity.inode,
+            )
+            .map_err(str::to_string)?;
+
+            ensure_runtime_state_dir(&roots.state_dir)?;
+            validate_runtime_auth_file(&auth_path)?;
+            let now_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)?
+                .as_millis() as u64;
+            let existing = RuntimeAuthorizationContract::load_from(&auth_path)?;
+            if !existing.is_revoked
+                && existing.has_exact_target_binding()
+                && now_ms < existing.expires_at_unix_ms
+            {
+                return Err("an active exact-target grant already exists; revoke it before creating a replacement".into());
+            }
+            let validity_ms = validity_seconds.saturating_mul(1000);
+            let plan = serde_json::json!({
+                "target_identity": &target_identity,
+                "allowed_controls": &controls,
+                "validity_ms": validity_ms,
+                "max_intervention_duration_secs": 120,
+            });
+            let fingerprint = OwnershipLedger::compute_checksum(&serde_json::to_vec(&plan)?);
+            let mut authorization = RuntimeAuthorizationContract::new(
+                format!("uid:{}", xynoos_linux_control::current_euid()),
+                fingerprint,
+                now_ms,
+                validity_ms,
+            );
+            authorization.allowed_scopes = vec![AuthorizationScope::MemoryOptimization];
+            authorization.allowed_controls = controls.clone();
+            authorization.max_intervention_duration_secs = 120;
+            authorization.max_interventions_per_minute = 1;
+            authorization = authorization.with_exact_target_identity(target_identity.clone())?;
+            authorization.save_to(&auth_path, now_ms)?;
+            let saved = RuntimeAuthorizationContract::load_from(&auth_path)?;
+            if saved != authorization {
+                return Err("runtime grant read-back did not match the created contract".into());
+            }
+
+            if roots.json {
+                let out = serde_json::json!({
+                    "operation": "runtime_grant",
+                    "status": "created",
+                    "authorization_file": &auth_path,
+                    "target_identity": &target_identity,
+                    "allowed_controls": &controls,
+                    "created_at_unix_ms": authorization.created_at_unix_ms,
+                    "expires_at_unix_ms": authorization.expires_at_unix_ms,
+                    "max_intervention_duration_secs": authorization.max_intervention_duration_secs,
+                    "max_interventions_per_minute": authorization.max_interventions_per_minute,
+                    "schema_version": authorization.schema_version,
+                    "service_activated": false,
+                });
+                println!("{}", serde_json::to_string_pretty(&out)?);
+                return Ok(());
+            }
+            println!("XYNOOS HyperCore — Exact Delegated Cgroup Runtime Grant");
+            println!("=========================================================");
+            println!("Authorization file : {}", auth_path.display());
+            println!("Target cgroup      : {}", target_identity.path);
+            println!("Target device/inode: {} / {}", target_identity.device, target_identity.inode);
+            println!("Allowed controls   : {}", controls.join(", "));
+            println!("Valid for          : {validity_seconds} seconds");
+            println!("Maximum lease      : 120 seconds");
+            println!("Service activated  : no");
+            Ok(())
+        }
         Some("status") => {
             let auth = RuntimeAuthorizationContract::load_from(&auth_path).unwrap_or_default();
             let has_exact_target_binding = auth.has_exact_target_binding();
@@ -799,6 +1061,7 @@ pub fn runtime_command(args: &[String]) -> Result<(), Box<dyn Error>> {
                         "revocation_reason": auth.revocation_reason,
                         "allowed_scopes": auth.allowed_scopes,
                         "allowed_controls": auth.allowed_controls,
+                        "target_identity": auth.target_identity,
                         "has_exact_target_binding": has_exact_target_binding,
                         "max_intervention_duration_secs": auth.max_intervention_duration_secs,
                         "expires_at_unix_ms": auth.expires_at_unix_ms,
@@ -853,6 +1116,12 @@ pub fn runtime_command(args: &[String]) -> Result<(), Box<dyn Error>> {
                     "EXACT TARGET BOUND (per-action safety gates still apply)"
                 }
             );
+            if let Some(target) = &auth.target_identity {
+                println!(
+                    "  Target Identity : {} (device {}, inode {})",
+                    target.path, target.device, target.inode
+                );
+            }
             if let Some(reason) = &auth.revocation_reason {
                 println!("  Revocation Info : {reason}");
             } else if !has_exact_target_binding {
@@ -968,7 +1237,7 @@ pub fn runtime_command(args: &[String]) -> Result<(), Box<dyn Error>> {
             println!(
                 "The continuous daemon will decline all active interventions and revert leases."
             );
-            println!("The guided setup command does not grant a runtime cgroup target. No supported exact-target runtime grant command is currently available.");
+            println!("The guided setup command does not grant a runtime cgroup target. Use 'xynoos runtime grant' only for an explicitly confirmed, user-owned delegated cgroup. Continuous adaptive mode remains unavailable until sustained production behavior is qualified.");
             Ok(())
         }
         Some("recover") => {
@@ -1008,7 +1277,7 @@ pub fn runtime_command(args: &[String]) -> Result<(), Box<dyn Error>> {
             Ok(())
         }
         _ => Err(
-            "usage: xynoos runtime (status | explain | disable | recover) [--json] [--state-dir PATH]".into(),
+            "usage: xynoos runtime (status | explain | grant | disable | recover) [--json] [--state-dir PATH]".into(),
         ),
     }
 }
