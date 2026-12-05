@@ -139,7 +139,7 @@ fn kernel_real_cgroup_conflict_and_restoration() {
 
 #[test]
 #[ignore = "requires an isolated delegated cgroup v2 parent and explicit opt-in"]
-fn kernel_sustained_workload_lease_and_recreation_fail_closed() {
+fn kernel_sustained_target_lease_and_recreation_fail_closed() {
     assert_eq!(
         std::env::var("XYNOOS_KERNEL_TEST").as_deref(),
         Ok("1"),
