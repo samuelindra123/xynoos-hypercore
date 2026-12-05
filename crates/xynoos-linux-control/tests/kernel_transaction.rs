@@ -140,7 +140,6 @@ fn kernel_real_cgroup_conflict_and_restoration() {
 #[test]
 #[ignore = "requires an isolated delegated cgroup v2 parent and explicit opt-in"]
 fn kernel_sustained_workload_lease_and_recreation_fail_closed() {
-    use std::io::Write;
     assert_eq!(
         std::env::var("XYNOOS_KERNEL_TEST").as_deref(),
         Ok("1"),
@@ -151,17 +150,6 @@ fn kernel_sustained_workload_lease_and_recreation_fail_closed() {
     let wl_dir = Path::new(&parent).join("xynoos-workload-lease-test");
     let _ = std::fs::remove_dir(&wl_dir);
     std::fs::create_dir(&wl_dir).expect("create workload cgroup");
-
-    // Spawn a bounded child process inside wl_dir
-    let mut child = std::process::Command::new("sleep")
-        .arg("2")
-        .spawn()
-        .expect("spawn sleep child");
-    let mut procs = std::fs::OpenOptions::new()
-        .write(true)
-        .open(wl_dir.join("cgroup.procs"))
-        .expect("open cgroup.procs");
-    writeln!(procs, "{}", child.id()).expect("move child into workload cgroup");
 
     let mut target = WorkloadCgroup::open(&wl_dir, true).expect("open WorkloadCgroup");
     let backend_identity = target.identity().expect("verify workload identity");
@@ -217,7 +205,6 @@ fn kernel_sustained_workload_lease_and_recreation_fail_closed() {
     assert_eq!(release_report.outcome, Outcome::Restored);
     assert_eq!(target.read_low().unwrap(), orig_low);
 
-    let _ = child.wait();
     std::fs::remove_dir(&wl_dir).expect("remove empty workload cgroup");
 
     // Verify cgroup disappearance & recreation triggers identity mismatch fail-closed

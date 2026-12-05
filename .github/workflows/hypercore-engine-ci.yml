@@ -195,7 +195,8 @@ jobs:
               cargo test -p xynoos-linux-control --test kernel_transaction --locked -- --ignored --nocapture
           elif command -v systemd-run >/dev/null 2>&1 && systemctl --user status >/dev/null 2>&1; then
             echo "Attempting isolated systemd-run --user delegated scope..."
-            systemd-run --user --scope -p Delegate=yes -p MemoryAccounting=yes bash -c '
+            if ! systemd-run --user --scope -p Delegate=yes -p MemoryAccounting=yes bash -c '
+              set -euo pipefail
               REL=$(awk -F: "\$1 == \"0\" {print \$3}" /proc/self/cgroup | head -n1)
               PARENT="/sys/fs/cgroup${REL}"
               echo "Scope cgroup: $PARENT"
@@ -211,7 +212,7 @@ jobs:
                   XYNOOS_KERNEL_TEST=1 XYNOOS_CGROUP_PARENT="$PARENT/test-parent" \
                     cargo test -p xynoos-linux-control --test kernel_transaction --locked -- --ignored --nocapture
                   echo "Running Milestone K Transactional Qualification Verification..."
-                  target/debug/xynoos transaction qualify --parent "$PARENT/test-parent" --lease-duration-ms 50 --json > /tmp/qual_evidence.json || true
+                  target/debug/xynoos transaction qualify --parent "$PARENT/test-parent" --lease-duration-ms 50 --json > /tmp/qual_evidence.json
                   if [ -f /tmp/qual_evidence.json ]; then
                     cat /tmp/qual_evidence.json
                   fi
@@ -221,7 +222,10 @@ jobs:
               else
                 echo "STATUS: NOT_RUN_OR_BLOCKED (memory controller not delegated to user scope)"
               fi
-            ' || echo "STATUS: NOT_RUN_OR_BLOCKED (systemd-run --user unavailable)"
+            '; then
+              echo "STATUS: DELEGATED_CGROUP_TEST_FAILED"
+              exit 1
+            fi
           else
             echo "STATUS: NOT_RUN_OR_BLOCKED (runner lacks delegated writable memory controller)"
           fi
