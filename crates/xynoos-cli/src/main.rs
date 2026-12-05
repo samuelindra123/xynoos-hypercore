@@ -574,10 +574,10 @@ fn config_command(args: &[String]) -> Result<(), Box<dyn Error>> {
 }
 
 fn daemon_command(args: &[String]) -> Result<(), Box<dyn Error>> {
-    const USAGE: &str = "usage: xynoos daemon [--mode observe-only|advisory|transactional] [--interval-ms N] [--max-cycles N] [--pid-file PATH | --no-pid-file] [--auth-file PATH] [--cgroup-target PATH] [--journal-file PATH] [--active-interventions-file PATH] [--status] [--human] [--json]";
+    const USAGE: &str = "usage: xynoos daemon [--mode observe-only|advisory|transactional|continuous-adaptive] [--interval-ms N] [--max-cycles N] [--pid-file PATH | --no-pid-file] [--auth-file PATH] [--cgroup-target PATH] [--journal-file PATH] [--active-interventions-file PATH] [--status] [--human] [--json]";
     if args.len() == 1 && matches!(args[0].as_str(), "--help" | "-h" | "help") {
         println!("{USAGE}");
-        println!("Mode defaults to observe-only. continuous-adaptive is unavailable until sustained production interventions are integrated and qualified.");
+        println!("Mode defaults to observe-only. continuous-adaptive is experimental and requires an explicit exact-target grant plus durable recovery files; it is not release-qualified.");
         return Ok(());
     }
 
@@ -606,11 +606,11 @@ fn daemon_command(args: &[String]) -> Result<(), Box<dyn Error>> {
                         mode = xynoos_aura::DaemonMode::Transactional
                     }
                     Some("continuous-adaptive") => {
-                        return Err("continuous-adaptive mode is unavailable: sustained production interventions are not integrated or qualified".into())
+                        mode = xynoos_aura::DaemonMode::ContinuousAdaptive
                     }
                     _ => {
                         return Err(
-                            "Invalid mode. Allowed: observe-only, advisory, transactional"
+                            "Invalid mode. Allowed: observe-only, advisory, transactional, continuous-adaptive"
                                 .into(),
                         )
                     }
@@ -712,7 +712,9 @@ fn daemon_command(args: &[String]) -> Result<(), Box<dyn Error>> {
             serde_json::to_string_pretty(&serde_json::json!({
                 "status": "configured",
                 "mode": config.mode,
-                "supported_modes": ["observe-only", "advisory", "transactional"],
+                "supported_modes": ["observe-only", "advisory", "transactional", "continuous-adaptive"],
+                "experimental_modes": ["continuous-adaptive"],
+                "continuous_adaptive_release_qualified": false,
                 "interval_ms": config.interval_ms,
                 "pid_file": config.pid_file,
                 "journal_file": config.journal_file,

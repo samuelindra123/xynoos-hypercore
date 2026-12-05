@@ -205,6 +205,29 @@ fn kernel_sustained_target_lease_and_recreation_fail_closed() {
     assert_eq!(release_report.outcome, Outcome::Restored);
     assert_eq!(target.read_low().unwrap(), orig_low);
 
+    let journal_dir =
+        std::env::temp_dir().join(format!("xynoos-kernel-high-journal-{}", std::process::id()));
+    std::fs::create_dir_all(&journal_dir).expect("create temporary journal directory");
+    let journal_path = journal_dir.join("memory-high.json");
+    let original_high = target.read_high().expect("read original memory.high");
+    let high_action = Action::MemoryHigh { bytes: 8_388_608 };
+    let action_identity = target
+        .identity_for(high_action)
+        .expect("read action-specific memory.high identity");
+    let mut durable_high =
+        SustainedLease::acquire_durable(&mut target, &sys, high_action, true, &journal_path)
+            .expect("acquire durable memory.high lease");
+    let high_journal = xynoos_linux_control::journal::TransactionJournal::load(&journal_path)
+        .expect("load memory.high journal")
+        .expect("memory.high journal exists");
+    assert_eq!(high_journal.identity, action_identity);
+    assert_eq!(target.read_high().unwrap(), high_action.bytes());
+    let high_release = durable_high.release(&mut target);
+    assert_eq!(high_release.outcome, Outcome::Restored);
+    assert_eq!(target.read_high().unwrap(), original_high);
+    assert!(!journal_path.exists());
+    std::fs::remove_dir_all(&journal_dir).expect("remove temporary journal directory");
+
     std::fs::remove_dir(&wl_dir).expect("remove empty workload cgroup");
 
     // Verify cgroup disappearance & recreation triggers identity mismatch fail-closed

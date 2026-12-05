@@ -238,15 +238,16 @@ not prove that a kernel change was authorized, applied, effective, or restored.
 
 ### Stage J: Authorized adaptive runtime
 
-**Status: BLOCKED / DO NOT RUN.** The CLI has a supported exact-target grant
-command, but there is no qualified production sustained-lease path or
-closed-loop adaptive intervention. Do not run `transactional` or
+**Status: BLOCKED / DO NOT RUN on the physical reference host.** The CLI exposes
+an experimental `continuous-adaptive` mode backed by exact-target grants and
+durable lease state, but adaptive effectiveness and normal recovery have not yet
+passed the full hosted qualification gate. Do not run `transactional` or
 `continuous-adaptive`, create an authorization JSON file by hand, or write cgroup
-controls directly. The grant itself is an explicit authorization action and is
-not included in this runbook's approved physical stages. Reopen this stage only
-after Issue #141 records the reviewed delegated-cgroup design, grant and revoke
-flow, actual production-daemon mutation/readback/restoration evidence, and safe
-closed-loop workload evaluation.
+controls directly on the N5000. The grant command is itself an explicit
+authorization action and is not included in this runbook's approved physical
+stages. Reopen this stage only after Issue #141 records hosted production-daemon
+mutation/readback/restoration and crash-recovery evidence, safe closed-loop
+workload evaluation, and an owner-reviewed staged physical procedure.
 
 ### Stage K: Normal workload observation
 

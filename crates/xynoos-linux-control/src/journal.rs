@@ -387,7 +387,7 @@ pub fn recover_durable_lease<B: Backend + ?Sized>(
     }
 
     // 2. Target Identity Check: prevent restoring if cgroup was deleted or replaced.
-    let current_id = match backend.identity() {
+    let current_id = match backend.identity_for(journal.action) {
         Ok(id) => id,
         Err(e) => {
             report.outcome = RecoveryOutcome::Invalidated;

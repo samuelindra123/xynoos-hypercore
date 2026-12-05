@@ -133,6 +133,7 @@ impl ContinuousCoordinator {
         control: &str,
         sample: &TelemetrySample,
         auth: &RuntimeAuthorizationContract,
+        requested_duration_secs: u64,
         now_ms: u64,
     ) -> Result<(), &'static str> {
         // 1. Check circuit breaker
@@ -176,7 +177,7 @@ impl ContinuousCoordinator {
         }
 
         // 5. Scoped runtime authorization check
-        auth.can_intervene(control, target_id, 120, now_ms)?;
+        auth.can_intervene(control, target_id, requested_duration_secs, now_ms)?;
 
         Ok(())
     }

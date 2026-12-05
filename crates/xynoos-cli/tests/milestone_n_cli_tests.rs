@@ -221,8 +221,18 @@ fn test_cli_daemon_status_json() {
     assert!(parsed.get("supported_modes").is_some());
     assert_eq!(
         parsed["supported_modes"],
-        serde_json::json!(["observe-only", "advisory", "transactional"])
+        serde_json::json!([
+            "observe-only",
+            "advisory",
+            "transactional",
+            "continuous-adaptive"
+        ])
     );
+    assert_eq!(
+        parsed["experimental_modes"],
+        serde_json::json!(["continuous-adaptive"])
+    );
+    assert_eq!(parsed["continuous_adaptive_release_qualified"], false);
     assert!(parsed.get("cgroup_v2_available").is_some());
 }
 
@@ -237,7 +247,7 @@ fn test_cli_daemon_help_succeeds_and_reports_supported_modes() {
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("usage: xynoos daemon"));
     assert!(stdout.contains("observe-only|advisory|transactional"));
-    assert!(stdout.contains("continuous-adaptive is unavailable"));
+    assert!(stdout.contains("continuous-adaptive is experimental"));
 }
 
 #[test]
@@ -253,7 +263,7 @@ fn test_cli_help_lists_daemon_as_an_engineering_command() {
 }
 
 #[test]
-fn test_cli_daemon_rejects_unqualified_continuous_adaptive_mode() {
+fn test_cli_continuous_adaptive_mode_fails_closed_without_delegated_target() {
     let output = Command::new(target_bin())
         .args([
             "daemon",
@@ -263,10 +273,11 @@ fn test_cli_daemon_rejects_unqualified_continuous_adaptive_mode() {
             "1",
         ])
         .output()
-        .expect("Failed to execute daemon with unqualified continuous-adaptive mode");
+        .expect("Failed to execute daemon without its required delegated target");
 
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("continuous-adaptive mode is unavailable"));
-    assert!(stderr.contains("not integrated or qualified"));
+    assert!(
+        stderr.contains("Continuous adaptive mode requires one configured delegated cgroup target")
+    );
 }

@@ -41,6 +41,12 @@ impl Identity {
 /// Implementations must confine operations to one disposable target.
 pub trait Backend {
     fn identity(&mut self) -> Result<Identity, String>;
+    /// Return the cgroup identity plus the inode of the specific control used by `action`.
+    /// Backends that cannot inspect per-control identity retain their legacy identity; the
+    /// production cgroup backend overrides this so journals bind to the actual control file.
+    fn identity_for(&mut self, _action: Action) -> Result<Identity, String> {
+        self.identity()
+    }
     fn read_low(&mut self) -> Result<u64, String>;
     /// Read live usage from the exact target represented by this backend.
     /// Implementations without a trustworthy target-scoped source must fail closed.
@@ -121,7 +127,7 @@ pub fn run<B: Backend + ?Sized>(
         report.events.push(e);
         return report;
     }
-    let id = match backend.identity() {
+    let id = match backend.identity_for(action) {
         Ok(v) => v,
         Err(e) => {
             report.events.push(e);
@@ -212,7 +218,7 @@ pub fn check<B: Backend + ?Sized>(
     action: Action,
     value: u64,
 ) -> Result<(), String> {
-    if backend.identity()? != id {
+    if backend.identity_for(action)? != id {
         return Err("target identity changed".into());
     }
     if backend.read_control(action)? != value {
@@ -689,6 +695,22 @@ impl Backend for WorkloadCgroup {
         self.validated_identity()
     }
 
+    fn identity_for(&mut self, action: Action) -> Result<Identity, String> {
+        let mut identity = self.validated_identity()?;
+        let control = match action {
+            Action::MemoryLow { .. } => c"memory.low",
+            Action::MemoryHigh { .. } => c"memory.high",
+            Action::MemoryMax { .. } => c"memory.max",
+        };
+        let file = openat(self.dir.as_raw_fd(), control, libc::O_RDONLY)?;
+        let metadata = file.metadata().map_err(|error| error.to_string())?;
+        if metadata.dev() != identity.device || metadata.ino() == 0 {
+            return Err("control identity does not match the pinned cgroup".into());
+        }
+        identity.control_inode = metadata.ino();
+        Ok(identity)
+    }
+
     fn read_low(&mut self) -> Result<u64, String> {
         read_at(&self.dir, c"memory.low")?
             .trim()
@@ -894,11 +916,21 @@ impl SustainedLease {
             report.events.push("explicit authorization required".into());
             return Err(report);
         }
+        if let Some(ref path) = journal_path {
+            if path.exists() {
+                report.outcome = Outcome::ApplyFailed;
+                report.events.push(format!(
+                    "unresolved durable journal already exists at {}; refusing to replace it",
+                    path.display()
+                ));
+                return Err(report);
+            }
+        }
         if let Err(e) = validate_telemetry(snapshot, Instant::now(), action) {
             report.events.push(e);
             return Err(report);
         }
-        let id = match backend.identity() {
+        let id = match backend.identity_for(action) {
             Ok(v) => v,
             Err(e) => {
                 report.events.push(e);
@@ -968,13 +1000,38 @@ impl SustainedLease {
             }
         }
 
-        if let Err(e) = backend.write_control(action, bytes) {
-            report.outcome = Outcome::ApplyFailed;
-            report.events.push(format!("apply failed: {e}"));
-            if let Some(ref j_path) = journal_path {
-                let _ = crate::journal::TransactionJournal::cleanup(j_path);
+        if let Err(error) = backend.write_control(action, bytes) {
+            report
+                .events
+                .push(format!("apply write reported an error: {error}"));
+            match backend.read_control(action) {
+                Ok(current) if current == original => {
+                    report.outcome = Outcome::ApplyFailed;
+                    if let Some(ref j_path) = journal_path {
+                        let _ = crate::journal::TransactionJournal::cleanup(j_path);
+                    }
+                    return Err(report);
+                }
+                Ok(current) if current == bytes => {
+                    // A write error can race with a successful kernel update. Continue only
+                    // after the requested value is independently visible; the normal identity
+                    // and value check below still runs before the lease is returned.
+                }
+                Ok(current) => {
+                    report.outcome = Outcome::Conflict;
+                    report.events.push(format!(
+                        "apply readback is ambiguous ({current}); durable intent is preserved"
+                    ));
+                    return Err(report);
+                }
+                Err(read_error) => {
+                    report.outcome = Outcome::Conflict;
+                    report.events.push(format!(
+                        "apply readback failed ({read_error}); durable intent is preserved"
+                    ));
+                    return Err(report);
+                }
             }
-            return Err(report);
         }
 
         if let Err(e) = check(backend, id, action, bytes) {
@@ -1046,12 +1103,32 @@ impl SustainedLease {
                 integrity_crc: 0,
             };
             if let Err(e) = applied_journal.persist(j_path) {
-                // Fail closed: if journal persist fails post-apply, roll back immediately
-                let _ = backend.write_control(action, original);
                 report.outcome = Outcome::ApplyFailed;
                 report
                     .events
                     .push(format!("durable journal persist failed (applied): {e}"));
+                if check(backend, id, action, bytes).is_ok() {
+                    if backend.write_control(action, original).is_ok()
+                        && check(backend, id, action, original).is_ok()
+                    {
+                        report.events.push(
+                            "original value restored and verified after journal failure".into(),
+                        );
+                        let _ = crate::journal::TransactionJournal::cleanup(j_path);
+                    } else {
+                        report.outcome = Outcome::RollbackFailed;
+                        report.events.push(
+                            "rollback after journal failure could not be verified; recovery state preserved"
+                                .into(),
+                        );
+                    }
+                } else {
+                    report.outcome = Outcome::Conflict;
+                    report.events.push(
+                        "current control no longer matches the applied value; refusing rollback and preserving recovery state"
+                            .into(),
+                    );
+                }
                 return Err(report);
             }
         }
@@ -1099,8 +1176,8 @@ impl SustainedLease {
             report.events.push("lease already released".into());
             return report;
         }
-        self.released = true;
         if self.no_op {
+            self.released = true;
             report.events.push("no-op lease released".into());
             if let Some(ref j_path) = self.journal_path {
                 let _ = crate::journal::TransactionJournal::cleanup(j_path);
@@ -1134,10 +1211,27 @@ impl SustainedLease {
                 status: crate::journal::LeasePhase::Restoring,
                 integrity_crc: 0,
             };
-            let _ = restoring_journal.persist(j_path);
+            if let Err(error) = restoring_journal.persist(j_path) {
+                report.outcome = Outcome::RollbackFailed;
+                report.events.push(format!(
+                    "could not persist restoring state; refusing kernel rollback: {error}"
+                ));
+                return report;
+            }
         }
 
         if let Err(e) = check(backend, self.identity, self.action, self.requested) {
+            if check(backend, self.identity, self.action, self.original).is_ok() {
+                report.events.push(
+                    "baseline was already restored externally; verified without another write"
+                        .into(),
+                );
+                self.released = true;
+                if let Some(ref j_path) = self.journal_path {
+                    let _ = crate::journal::TransactionJournal::cleanup(j_path);
+                }
+                return report;
+            }
             report.outcome = Outcome::Conflict;
             report.events.push(format!("conflict before restore: {e}"));
             if let Some(ref j_path) = self.journal_path {
@@ -1184,6 +1278,8 @@ impl SustainedLease {
         report
             .events
             .push("sustained lease restored original control value".into());
+
+        self.released = true;
 
         if let Some(ref j_path) = self.journal_path {
             let _ = crate::journal::TransactionJournal::cleanup(j_path);

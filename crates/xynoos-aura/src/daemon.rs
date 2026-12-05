@@ -21,7 +21,7 @@ use xynoos_core::{MemoryPressure, MigrationBudget, ResourcePressureLevel};
 use xynoos_hypermemory::{ClusterStore, PageStore};
 use xynoos_linux_control::{
     config::RuntimeCgroupIdentity,
-    transaction::{self, Backend, Identity, Outcome},
+    transaction::{self, Backend, Identity, Outcome, SustainedLease},
     Action, MAX_HIGH_BYTES, MAX_LOW_BYTES,
 };
 use xynoos_pressureiq::{
@@ -77,6 +77,7 @@ fn authorize_runtime_intervention(
     sample: &crate::telemetry_scheduler::TelemetrySample,
     backend_identity: Identity,
     now_ms: u64,
+    requested_duration_secs: u64,
 ) -> Result<RuntimeCgroupIdentity, String> {
     let target_id = config
         .cgroup_target
@@ -89,6 +90,7 @@ fn authorize_runtime_intervention(
             action.control_filename(),
             sample,
             authorization,
+            requested_duration_secs,
             now_ms,
         )
         .map_err(str::to_string)?;
@@ -116,6 +118,9 @@ pub enum DaemonMode {
     /// Mode transaksional aktif: membutuhkan otorisasi eksplisit (`authorized: true`).
     /// Menerapkan penyesuaian cgroup terikat dengan pencatatan jurnal transaksi dan rollback otomatis.
     Transactional,
+    /// Mode adaptif eksperimental: holds one exact-target durable lease until expiry,
+    /// revocation, rollback decision, or normal shutdown. This mode is not release-qualified.
+    ContinuousAdaptive,
 }
 
 /// Kesalahan validasi konfigurasi runtime daemon AURA.
@@ -153,6 +158,7 @@ pub enum ConfigValidationError {
         error: String,
     },
     DeserializationError(String),
+    ActiveSustainedLeaseRequiresRelease,
 }
 
 impl std::fmt::Display for ConfigValidationError {
@@ -205,6 +211,10 @@ impl std::fmt::Display for ConfigValidationError {
             Self::DeserializationError(msg) => {
                 write!(f, "configuration parse error: {msg}")
             }
+            Self::ActiveSustainedLeaseRequiresRelease => write!(
+                f,
+                "cannot replace daemon configuration while a sustained cgroup lease is active; release it first"
+            ),
         }
     }
 }
@@ -611,6 +621,7 @@ pub struct AuraDaemon {
     pub telemetry_scheduler: crate::telemetry_scheduler::TelemetryScheduler,
     pub continuous_coordinator: crate::continuous_coordinator::ContinuousCoordinator,
     pub runtime_auth: xynoos_linux_control::config::RuntimeAuthorizationContract,
+    active_lease: Option<SustainedLease>,
     pub last_workload: Option<crate::workload_controller::WorkloadClass>,
     start_time: Instant,
     cycles_completed: u64,
@@ -675,6 +686,7 @@ impl AuraDaemon {
             telemetry_scheduler,
             continuous_coordinator,
             runtime_auth,
+            active_lease: None,
             last_workload: None,
             start_time: Instant::now(),
             cycles_completed: 0,
@@ -698,6 +710,9 @@ impl AuraDaemon {
     /// Memperbarui konfigurasi daemon secara atomik setelah validasi menyeluruh.
     pub fn reload_config(&mut self, new_config: DaemonConfig) -> Result<(), ConfigValidationError> {
         new_config.validate()?;
+        if self.active_lease.is_some() {
+            return Err(ConfigValidationError::ActiveSustainedLeaseRequiresRelease);
+        }
         self.coordinator.default_protection_bytes = new_config.default_protection_bytes;
         self.coordinator.default_throttle_bytes = new_config.default_throttle_bytes;
         self.config = new_config;
@@ -849,6 +864,173 @@ impl AuraDaemon {
         Ok(())
     }
 
+    fn acquire_sustained_intervention<B: Backend + ?Sized>(
+        &mut self,
+        backend: &mut B,
+        snapshot: &SystemSnapshot,
+        action: Action,
+        target: &RuntimeCgroupIdentity,
+        sample: &crate::telemetry_scheduler::TelemetrySample,
+        now_ms: u64,
+        lease_duration_ms: u64,
+    ) -> Result<(), String> {
+        if self.active_lease.is_some() {
+            return Err("A sustained runtime lease is already active".into());
+        }
+        let journal_path = self.config.journal_file.as_deref().ok_or_else(|| {
+            "Continuous adaptive mode requires a durable transaction journal".to_string()
+        })?;
+        if journal_path.exists() {
+            return Err(
+                "An unresolved transaction journal already exists; refusing to replace it".into(),
+            );
+        }
+        if lease_duration_ms == 0 {
+            return Err("Runtime authorization permits no sustained lease duration".into());
+        }
+
+        let mut lease =
+            SustainedLease::acquire_durable(backend, snapshot, action, true, journal_path)
+                .map_err(|report| {
+                    format!(
+                        "Sustained lease acquisition failed ({:?}): {:?}",
+                        report.outcome, report.events
+                    )
+                })?;
+        if lease.original() == lease.requested() {
+            let _ = lease.release(backend);
+            return Err(
+                "Requested cgroup value is already active; no intervention was applied".into(),
+            );
+        }
+
+        if let Err(error) = self.record_and_persist_intervention(
+            &target.path,
+            action.control_filename(),
+            lease.identity().inode,
+            lease.identity().control_inode,
+            lease.original(),
+            lease.requested(),
+            lease_duration_ms,
+            sample,
+            now_ms,
+        ) {
+            let release = lease.release(backend);
+            if release.outcome == Outcome::Restored {
+                return Err(format!(
+                    "Could not persist active intervention ledger; applied cgroup value was restored: {error}"
+                ));
+            }
+            self.active_lease = Some(lease);
+            return Err(format!(
+                "Could not persist active intervention ledger and immediate restoration failed ({:?}); durable journal retained: {error}",
+                release.outcome
+            ));
+        }
+
+        self.safety_guard.record_success(match action {
+            Action::MemoryLow { .. } => 1,
+            Action::MemoryHigh { .. } | Action::MemoryMax { .. } => -1,
+        });
+        self.active_lease = Some(lease);
+        Ok(())
+    }
+
+    fn remove_persisted_intervention(&self, target_id: &str, control: &str) -> Result<(), String> {
+        let Some(ledger_path) = self.config.active_interventions_file.as_deref() else {
+            return Err("Active intervention ledger path is not configured".into());
+        };
+        let Some(mut ledger) = DurableInterventionLedger::load(ledger_path)
+            .map_err(|error| format!("Could not validate active intervention ledger: {error}"))?
+        else {
+            return Ok(());
+        };
+        ledger.remove_record(target_id, control);
+        if ledger.records.is_empty() {
+            DurableInterventionLedger::cleanup(ledger_path).map_err(|error| {
+                format!("Could not remove empty active intervention ledger: {error}")
+            })
+        } else {
+            ledger.persist(ledger_path).map_err(|error| {
+                format!("Could not persist active intervention ledger after release: {error}")
+            })
+        }
+    }
+
+    fn archive_released_interventions(&mut self) {
+        for mut record in std::mem::take(&mut self.continuous_coordinator.active_interventions) {
+            if matches!(
+                record.status,
+                crate::continuous_coordinator::InterventionStatus::Applied
+                    | crate::continuous_coordinator::InterventionStatus::Beneficial
+            ) {
+                record.status = crate::continuous_coordinator::InterventionStatus::Reverted;
+            }
+            record
+                .message
+                .push_str("; original cgroup value restored and verified");
+            self.continuous_coordinator.history.push_back(record);
+        }
+        while self.continuous_coordinator.history.len() > 32 {
+            self.continuous_coordinator.history.pop_front();
+        }
+    }
+
+    fn release_or_reconcile_interventions<B: Backend + ?Sized>(
+        &mut self,
+        backend: Option<&mut B>,
+    ) -> Result<usize, String> {
+        let Some(mut lease) = self.active_lease.take() else {
+            return self.revert_all_active_interventions_at(None);
+        };
+        let Some(backend) = backend else {
+            self.active_lease = Some(lease);
+            return Err(
+                "Active sustained lease has no pinned cgroup backend; preserving recovery state"
+                    .into(),
+            );
+        };
+        let action = lease.action();
+        let identity = lease.identity();
+        let report = lease.release(backend);
+        if report.outcome != Outcome::Restored {
+            self.active_lease = Some(lease);
+            return Err(format!(
+                "Sustained lease release failed ({:?}); recovery journal and current control state are preserved: {:?}",
+                report.outcome, report.events
+            ));
+        }
+
+        let target_id = self
+            .continuous_coordinator
+            .active_interventions
+            .iter()
+            .find(|record| record.control == action.control_filename())
+            .map(|record| record.target_id.clone())
+            .or_else(|| {
+                self.config
+                    .cgroup_target
+                    .as_deref()
+                    .and_then(|path| runtime_target_identity(path, identity).ok())
+                    .map(|target| target.path)
+            })
+            .ok_or_else(|| {
+                "Could not reconstruct the released lease target identity".to_string()
+            })?;
+        self.archive_released_interventions();
+        self.remove_persisted_intervention(&target_id, action.control_filename())?;
+        Ok(1)
+    }
+
+    /// Release any live sustained lease through its retained-target backend, then reconcile the
+    /// durable ledger. This is also useful to controlled callers that own the pinned backend.
+    pub fn release_active_interventions_with_backend<B: Backend + ?Sized>(
+        &mut self,
+        backend: &mut B,
+    ) -> Result<usize, String> {
+        self.release_or_reconcile_interventions(Some(backend))
+    }
+
     /// Menghitung batas penyesuaian kernel yang sadar-beban (*workload-aware*) berdasarkan
     /// konsumsi memori cgroup saat ini menggunakan aritmatika aman overflow.
     pub fn compute_workload_aware_action(
@@ -977,8 +1159,10 @@ impl AuraDaemon {
         mut backend: Option<&mut B>,
     ) -> Result<DaemonDiagnostics, String> {
         let mut checked = multi.clone();
-        if self.config.mode == DaemonMode::Transactional
-            && self.config.cgroup_target.is_some()
+        if matches!(
+            self.config.mode,
+            DaemonMode::Transactional | DaemonMode::ContinuousAdaptive
+        ) && self.config.cgroup_target.is_some()
             && multi.memory_diagnosis.reliable
             && multi.memory_pressure_reliable
         {
@@ -1077,7 +1261,7 @@ impl AuraDaemon {
                     return Err(msg);
                 }
             }
-            DaemonMode::Transactional => {
+            DaemonMode::Transactional | DaemonMode::ContinuousAdaptive => {
                 if let Err(msg) =
                     self.execute_advisory_or_adaptive_tiering(stabilized_pressure, multi_state)
                 {
@@ -1108,10 +1292,18 @@ impl AuraDaemon {
                             step_had_error = true;
                         }
 
-                        if let Some(action) = self.compute_workload_aware_action(
+                        let proposed_action = self.compute_workload_aware_action(
                             &recommendation,
                             current_usage.unwrap_or(0),
-                        ) {
+                        );
+                        let proposed_action = if self.config.mode == DaemonMode::ContinuousAdaptive
+                            && self.active_lease.is_some()
+                        {
+                            None
+                        } else {
+                            proposed_action
+                        };
+                        if let Some(action) = proposed_action {
                             let cpu_psi = snap.cpu_psi.as_ref().ok().map(|p| p.some.avg10);
                             let io_psi = snap.io_psi.as_ref().ok().map(|p| p.some.avg10);
                             let mem_psi =
@@ -1132,15 +1324,34 @@ impl AuraDaemon {
                                     let authorization_sample = self
                                         .telemetry_scheduler
                                         .collect_sample(self.config.cgroup_target.as_deref());
-                                    let authorization = authorize_runtime_intervention(
-                                        &self.config,
-                                        &mut self.continuous_coordinator,
-                                        &self.runtime_auth,
-                                        action,
-                                        &authorization_sample,
-                                        id,
-                                        authorization_time_ms,
-                                    );
+                                    let requested_duration_secs =
+                                        if self.config.mode == DaemonMode::ContinuousAdaptive {
+                                            self.runtime_auth
+                                                .max_intervention_duration_secs
+                                                .min(120)
+                                                .min(
+                                                    self.runtime_auth
+                                                        .expires_at_unix_ms
+                                                        .saturating_sub(authorization_time_ms)
+                                                        / 1000,
+                                                )
+                                        } else {
+                                            120
+                                        };
+                                    let authorization = if requested_duration_secs == 0 {
+                                        Err("Runtime authorization expires too soon for a bounded lease".into())
+                                    } else {
+                                        authorize_runtime_intervention(
+                                            &self.config,
+                                            &mut self.continuous_coordinator,
+                                            &self.runtime_auth,
+                                            action,
+                                            &authorization_sample,
+                                            id,
+                                            authorization_time_ms,
+                                            requested_duration_secs,
+                                        )
+                                    };
 
                                     match authorization {
                                         Err(rejection) => {
@@ -1150,7 +1361,7 @@ impl AuraDaemon {
                                             self.record_failure(msg);
                                             step_had_error = true;
                                         }
-                                        Ok(_target_id) => {
+                                        Ok(target_id) => {
                                             match b.read_control(action) {
                                                 Err(error) => {
                                                     self.record_failure(format!(
@@ -1175,12 +1386,48 @@ impl AuraDaemon {
                                                             action
                                                         );
                                                         self.record_failure(msg);
+                                                    } else if self.config.mode
+                                                        == DaemonMode::ContinuousAdaptive
+                                                    {
+                                                        match self.acquire_sustained_intervention(
+                                                            b,
+                                                            snap,
+                                                            action,
+                                                            &target_id,
+                                                            &authorization_sample,
+                                                            authorization_time_ms,
+                                                            requested_duration_secs
+                                                                .saturating_mul(1000),
+                                                        ) {
+                                                            Ok(()) => {}
+                                                            Err(msg) => {
+                                                                self.safety_guard
+                                                                    .record_failure(&msg);
+                                                                self.record_failure(msg);
+                                                                step_had_error = true;
+                                                            }
+                                                        }
                                                     } else {
+                                                        let journal_identity = match b
+                                                            .identity_for(action)
+                                                        {
+                                                            Ok(identity) => Some(identity),
+                                                            Err(error) => {
+                                                                self.record_failure(format!(
+                                                                    "Could not verify action control identity before transaction: {error}"
+                                                                ));
+                                                                step_had_error = true;
+                                                                None
+                                                            }
+                                                        };
                                                         let wrote_journal = self
                                                         .config
                                                         .journal_file
                                                         .as_ref()
                                                         .is_some_and(|journal_path| {
+                                                                let Some(journal_identity) = journal_identity else {
+                                                                    return false;
+                                                                };
                                                             let journal = TransactionJournal {
                                                                 schema_version: TransactionJournal::CURRENT_SCHEMA_VERSION,
                                                                 lease_id: format!(
@@ -1198,7 +1445,7 @@ impl AuraDaemon {
                                                                 process_pid: std::process::id(),
                                                                 process_start_ticks: process_start_ticks(std::process::id()),
                                                                 authorized_root: None,
-                                                                identity: id,
+                                                                identity: journal_identity,
                                                                 action,
                                                                 original_value: orig,
                                                                 requested_value: action.bytes(),
@@ -1467,18 +1714,42 @@ impl AuraDaemon {
         stop_signal: Arc<AtomicBool>,
         max_cycles: Option<u64>,
     ) -> Result<DaemonDiagnostics, String> {
+        if self.config.mode == DaemonMode::ContinuousAdaptive {
+            if self.config.cgroup_target.is_none() {
+                return Err(
+                    "Continuous adaptive mode requires one configured delegated cgroup target"
+                        .into(),
+                );
+            }
+            if self.config.journal_file.is_none() {
+                return Err(
+                    "Continuous adaptive mode requires a durable transaction journal".into(),
+                );
+            }
+            if self.config.active_interventions_file.is_none() {
+                return Err(
+                    "Continuous adaptive mode requires a durable active intervention ledger".into(),
+                );
+            }
+        }
         let mut workload_backend: Option<xynoos_linux_control::transaction::WorkloadCgroup> = None;
         let transaction_journal_exists = self
             .config
             .journal_file
             .as_deref()
             .is_some_and(Path::exists);
-        if self.config.mode == DaemonMode::Transactional || transaction_journal_exists {
+        if matches!(
+            self.config.mode,
+            DaemonMode::Transactional | DaemonMode::ContinuousAdaptive
+        ) || transaction_journal_exists
+        {
             if let Some(ref cg_path) = self.config.cgroup_target {
                 match xynoos_linux_control::transaction::WorkloadCgroup::open(cg_path, true) {
                     Ok(bg) => workload_backend = Some(bg),
                     Err(err) => {
-                        if transaction_journal_exists {
+                        if transaction_journal_exists
+                            || self.config.mode == DaemonMode::ContinuousAdaptive
+                        {
                             return Err(format!(
                                 "Cannot verify the configured cgroup target for pending journal recovery: {err}"
                             ));
@@ -1518,6 +1789,35 @@ impl AuraDaemon {
             ));
         }
 
+        if self.config.mode == DaemonMode::ContinuousAdaptive {
+            let target_path = self.config.cgroup_target.as_deref().ok_or_else(|| {
+                "Continuous adaptive mode has no configured cgroup target".to_string()
+            })?;
+            let backend = workload_backend.as_mut().ok_or_else(|| {
+                "Continuous adaptive mode could not open its delegated cgroup backend".to_string()
+            })?;
+            let target = runtime_target_identity(
+                target_path,
+                backend
+                    .identity()
+                    .map_err(|error| format!("Cannot verify runtime target identity: {error}"))?,
+            )?;
+            let now_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_millis() as u64)
+                .unwrap_or(0);
+            let has_authorized_control = ["memory.low", "memory.high"].iter().any(|control| {
+                self.runtime_auth
+                    .can_intervene(control, &target, 1, now_ms)
+                    .is_ok()
+            });
+            if !has_authorized_control {
+                return Err(
+                    "Continuous adaptive mode requires an unexpired schema-2 exact-target grant for memory.low or memory.high".into(),
+                );
+            }
+        }
+
         let mut executed = 0u64;
         let mut prev_snap: Option<MultiResourceSnapshot> = None;
 
@@ -1547,25 +1847,89 @@ impl AuraDaemon {
                 match xynoos_linux_control::config::RuntimeAuthorizationContract::load_from(auth_p)
                 {
                     Ok(loaded_auth) => {
-                        if (loaded_auth.is_revoked || now_ms >= loaded_auth.expires_at_unix_ms)
-                            && !self.runtime_auth.is_revoked
+                        let active_lease_covered = if let Some(lease) = self.active_lease.as_ref() {
+                            match (
+                                self.config.cgroup_target.as_deref(),
+                                workload_backend.as_mut(),
+                            ) {
+                                (Some(path), Some(backend)) => backend
+                                    .identity_for(lease.action())
+                                    .ok()
+                                    .and_then(|identity| {
+                                        runtime_target_identity(path, identity).ok()
+                                    })
+                                    .is_some_and(|target| {
+                                        let Some(record) = self
+                                            .continuous_coordinator
+                                            .active_interventions
+                                            .iter()
+                                            .find(|record| {
+                                                record.target_id == target.path
+                                                    && record.control
+                                                        == lease.action().control_filename()
+                                            })
+                                        else {
+                                            return false;
+                                        };
+                                        let lease_deadline = record
+                                            .applied_at_epoch_ms
+                                            .saturating_add(record.lease_duration_ms);
+                                        let remaining_ms = lease_deadline.saturating_sub(now_ms);
+                                        if remaining_ms == 0 {
+                                            return false;
+                                        }
+                                        let requested_seconds =
+                                            remaining_ms.saturating_add(999) / 1000;
+                                        loaded_auth.expires_at_unix_ms
+                                            >= now_ms.saturating_add(remaining_ms)
+                                            && loaded_auth
+                                                .can_intervene(
+                                                    lease.action().control_filename(),
+                                                    &target,
+                                                    requested_seconds,
+                                                    now_ms,
+                                                )
+                                                .is_ok()
+                                    }),
+                                _ => false,
+                            }
+                        } else {
+                            true
+                        };
+                        let authorization_revoked = loaded_auth.is_revoked
+                            || now_ms >= loaded_auth.expires_at_unix_ms
+                            || !active_lease_covered;
+                        if authorization_revoked
+                            && (self.active_lease.is_some()
+                                || !self.continuous_coordinator.active_interventions.is_empty())
                         {
                             self.runtime_auth = loaded_auth.clone();
-                            self.revert_all_active_interventions_at(None)?;
+                            self.release_or_reconcile_interventions(workload_backend.as_mut())?;
                         }
                         self.runtime_auth = loaded_auth;
                     }
                     Err(error) => {
                         self.runtime_auth
                             .revoke("Authorization contract could not be read or validated");
-                        if !self.continuous_coordinator.active_interventions.is_empty() {
-                            self.revert_all_active_interventions_at(None)?;
+                        if self.active_lease.is_some()
+                            || !self.continuous_coordinator.active_interventions.is_empty()
+                        {
+                            self.release_or_reconcile_interventions(workload_backend.as_mut())?;
                         }
                         self.record_failure(format!(
                             "Runtime authorization reload failed; authorization revoked fail-closed: {error}"
                         ));
                     }
                 }
+            }
+
+            // If ledger persistence failed immediately after a verified kernel write, the lease
+            // remains journaled but intentionally has no closed-loop record. Retry restoration
+            // before collecting policy input or considering another action.
+            if self.active_lease.is_some()
+                && self.continuous_coordinator.active_interventions.is_empty()
+            {
+                self.release_or_reconcile_interventions(workload_backend.as_mut())?;
             }
 
             let reverted = self
@@ -1575,7 +1939,7 @@ impl AuraDaemon {
                 self.continuous_coordinator
                     .active_interventions
                     .extend(reverted);
-                self.revert_all_active_interventions_at(None)?;
+                self.release_or_reconcile_interventions(workload_backend.as_mut())?;
             }
 
             let sys_snap = xynoos_pressureiq::system::collect_system();
@@ -1688,7 +2052,7 @@ impl AuraDaemon {
         }
 
         // On shutdown: safely release all active temporary interventions
-        self.revert_all_active_interventions_at(None)?;
+        self.release_or_reconcile_interventions(workload_backend.as_mut())?;
         self.continuous_coordinator.state =
             crate::continuous_coordinator::CoordinatorState::ShuttingDown;
 
@@ -2394,6 +2758,7 @@ mod tests {
             &sample,
             Identity::new(1, 2, 3),
             now_ms,
+            120,
         )
         .is_err());
 
@@ -2414,6 +2779,7 @@ mod tests {
                 &sample,
                 Identity::new(1, 2, 3),
                 now_ms + 20_000,
+                120,
             )
             .unwrap(),
             RuntimeCgroupIdentity::new("xynoos-test.scope", 1, 2).unwrap()
@@ -2428,7 +2794,136 @@ mod tests {
             &sample,
             Identity::new(1, 2, 3),
             now_ms + 40_000,
+            120,
         )
         .is_err());
+    }
+
+    #[test]
+    fn sustained_runtime_lease_is_journaled_and_released_fail_closed() {
+        let temp_dir = std::env::temp_dir().join(format!(
+            "xynoos-sustained-daemon-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&temp_dir).unwrap();
+        let journal_path = temp_dir.join("transaction.json");
+        let ledger_path = temp_dir.join("active.json");
+        let target_path = PathBuf::from("/sys/fs/cgroup/user.slice/xynoos-test.scope");
+        let mut daemon = AuraDaemon::new(DaemonConfig {
+            mode: DaemonMode::ContinuousAdaptive,
+            cgroup_target: Some(target_path),
+            journal_file: Some(journal_path.clone()),
+            active_interventions_file: Some(ledger_path.clone()),
+            pid_file: None,
+            auth_file: None,
+            ..Default::default()
+        })
+        .unwrap();
+        let mut backend = MockBackend {
+            id: Identity::new(1, 2, 3),
+            low: 0,
+            high: u64::MAX,
+            max: u64::MAX,
+        };
+        let mut snapshot = xynoos_pressureiq::system::collect_system();
+        snapshot.memory.psi.result = Ok(xynoos_pressureiq::parse_psi(
+            "some avg10=2.0 avg60=1.0 avg300=0.5 total=10\n",
+        )
+        .unwrap());
+        snapshot.memory.mem.result = Ok(xynoos_pressureiq::parse_meminfo(
+            "MemTotal: 4096000 kB\nMemAvailable: 2048000 kB\n",
+        )
+        .unwrap());
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64;
+        let sample = crate::telemetry_scheduler::TelemetrySample {
+            schema_version: crate::telemetry_scheduler::TELEMETRY_SAMPLE_SCHEMA_VERSION,
+            timestamp_epoch_ms: now_ms,
+            elapsed_interval_ms: 1000,
+            mem_total_bytes: Some(4 * 1024 * 1024 * 1024),
+            mem_available_bytes: Some(2 * 1024 * 1024 * 1024),
+            mem_available_pct: Some(50.0),
+            swap_total_bytes: None,
+            swap_free_bytes: None,
+            swap_in_delta: 0,
+            swap_out_delta: 0,
+            pgmajfault_delta: 0,
+            psi_memory_some_avg10: Some(2.0),
+            psi_memory_full_avg10: Some(0.0),
+            psi_cpu_some_avg10: Some(1.0),
+            psi_io_some_avg10: Some(0.0),
+            psi_io_full_avg10: Some(0.0),
+            cpu_utilization_pct: Some(5.0),
+            cpu_throttle_delta: 0,
+            load_one: Some(0.5),
+            max_cpu_temp_c: Some(45.0),
+            ac_online: Some(true),
+            battery_capacity_pct: Some(100),
+            gpu_active: false,
+            gpu_freq_mhz: None,
+            cgroup_memory_current_bytes: Some(1024 * 1024),
+            cgroup_memory_events_oom_delta: 0,
+            cgroup_memory_events_high_delta: 0,
+            evaluated_tier: crate::telemetry_scheduler::PollingTier::SteadyState,
+        };
+        let target = RuntimeCgroupIdentity::new("user.slice/xynoos-test.scope", 1, 2).unwrap();
+
+        daemon
+            .acquire_sustained_intervention(
+                &mut backend,
+                &snapshot,
+                Action::MemoryLow { bytes: 4096 },
+                &target,
+                &sample,
+                now_ms,
+            )
+            .unwrap();
+        assert_eq!(backend.low, 4096);
+        assert!(journal_path.exists());
+        assert_eq!(
+            DurableInterventionLedger::load(&ledger_path)
+                .unwrap()
+                .unwrap()
+                .records
+                .len(),
+            1
+        );
+        assert_eq!(daemon.continuous_coordinator.active_interventions.len(), 1);
+        assert!(matches!(
+            daemon.reload_config(DaemonConfig::default()),
+            Err(ConfigValidationError::ActiveSustainedLeaseRequiresRelease)
+        ));
+
+        // An administrator's conflicting write must not be overwritten. The durable state is
+        // retained, and release succeeds only after the expected lease value is present again.
+        backend.low = 8192;
+        assert!(daemon
+            .release_or_reconcile_interventions(Some(&mut backend))
+            .is_err());
+        assert_eq!(backend.low, 8192);
+        assert!(journal_path.exists());
+        assert!(ledger_path.exists());
+
+        backend.low = 4096;
+        assert_eq!(
+            daemon
+                .release_or_reconcile_interventions(Some(&mut backend))
+                .unwrap(),
+            1
+        );
+        assert_eq!(backend.low, 0);
+        assert!(!journal_path.exists());
+        assert!(!ledger_path.exists());
+        assert!(daemon
+            .continuous_coordinator
+            .active_interventions
+            .is_empty());
+        fs::remove_dir_all(temp_dir).unwrap();
     }
 }
