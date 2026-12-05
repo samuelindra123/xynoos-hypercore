@@ -12,7 +12,11 @@ use std::{
     path::{Path, PathBuf},
     time::Instant,
 };
-use xynoos_pressureiq::system::SystemSnapshot;
+use xynoos_pressureiq::{
+    cgroup_pressure::{CgroupIdentity, CgroupTelemetryFile, CgroupTelemetrySource},
+    system::SystemSnapshot,
+    Error,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct Identity {
@@ -529,12 +533,15 @@ fn open_absolute_dir(path: &Path) -> Result<File, String> {
     Ok(dir)
 }
 fn read_at(dir: &File, name: &std::ffi::CStr) -> Result<String, String> {
+    read_at_bounded(dir, name, 4096)
+}
+fn read_at_bounded(dir: &File, name: &std::ffi::CStr, max_bytes: u64) -> Result<String, String> {
     let f = openat(dir.as_raw_fd(), name, libc::O_RDONLY)?;
     let mut s = String::new();
-    f.take(4097)
+    f.take(max_bytes.saturating_add(1))
         .read_to_string(&mut s)
         .map_err(|e| e.to_string())?;
-    if s.len() > 4096 {
+    if s.len() as u64 > max_bytes {
         return Err("control read too large".into());
     }
     Ok(s)
@@ -547,6 +554,7 @@ pub struct WorkloadCgroup {
     parent: File,
     dir: File,
     name: std::ffi::CString,
+    target_path: PathBuf,
     id: Identity,
 }
 
@@ -616,6 +624,7 @@ impl WorkloadCgroup {
             parent,
             dir,
             name,
+            target_path: target.to_path_buf(),
             id: Identity {
                 device: dm.dev(),
                 inode: dm.ino(),
@@ -631,17 +640,15 @@ impl WorkloadCgroup {
             .parse()
             .map_err(|_| "invalid memory.current".into())
     }
-}
 
-impl Backend for WorkloadCgroup {
-    fn identity(&mut self) -> Result<Identity, String> {
-        // 1. Verify retained descriptor self.dir is still valid and points to the original cgroup
+    fn validated_identity(&self) -> Result<Identity, String> {
+        // Validate the retained descriptor still identifies the original cgroup.
         let retained_dm = self.dir.metadata().map_err(|e| e.to_string())?;
         if retained_dm.dev() != self.id.device || retained_dm.ino() != self.id.inode {
             return Err("workload cgroup retained handle invalidated".into());
         }
 
-        // 2. Verify directory reopened from parent matches retained inode (detect directory replacement)
+        // Reopen the final name relative to the retained parent descriptor to detect replacement.
         let current = openat(
             self.parent.as_raw_fd(),
             &self.name,
@@ -652,14 +659,12 @@ impl Backend for WorkloadCgroup {
             return Err("workload cgroup directory replaced or unlinked (inode mismatch)".into());
         }
 
-        // 3. Verify control file inode matches original identity
         let control = openat(current.as_raw_fd(), c"memory.low", libc::O_RDONLY)?;
         let cm = control.metadata().map_err(|e| e.to_string())?;
         if cm.ino() != self.id.control_inode {
             return Err("workload cgroup control file replaced (control inode mismatch)".into());
         }
 
-        // 4. Verify cgroup2 mount identity where available
         let cur_mount_id = crate::journal::cgroup2_mount_id();
         if self.id.mount_id.is_some() && cur_mount_id.is_some() && cur_mount_id != self.id.mount_id
         {
@@ -676,6 +681,12 @@ impl Backend for WorkloadCgroup {
             return Err("workload cgroup identity changed".into());
         }
         Ok(id)
+    }
+}
+
+impl Backend for WorkloadCgroup {
+    fn identity(&mut self) -> Result<Identity, String> {
+        self.validated_identity()
     }
 
     fn read_low(&mut self) -> Result<u64, String> {
@@ -766,6 +777,54 @@ impl Backend for WorkloadCgroup {
             return Err("short control write".into());
         }
         Ok(())
+    }
+}
+
+impl CgroupTelemetrySource for WorkloadCgroup {
+    fn cgroup_path(&self) -> &Path {
+        &self.target_path
+    }
+
+    fn cgroup_identity(&self) -> Result<CgroupIdentity, Error> {
+        let identity = self.validated_identity().map_err(Error::Malformed)?;
+        Ok(CgroupIdentity {
+            path: self.target_path.clone(),
+            device: identity.device,
+            inode: identity.inode,
+        })
+    }
+
+    fn read_cgroup_file(&self, file: CgroupTelemetryFile) -> Result<String, Error> {
+        let name = match file {
+            CgroupTelemetryFile::CpuPressure => c"cpu.pressure",
+            CgroupTelemetryFile::MemoryPressure => c"memory.pressure",
+            CgroupTelemetryFile::IoPressure => c"io.pressure",
+            CgroupTelemetryFile::MemoryCurrent => c"memory.current",
+            CgroupTelemetryFile::MemoryLow => c"memory.low",
+            CgroupTelemetryFile::MemoryHigh => c"memory.high",
+            CgroupTelemetryFile::MemoryMax => c"memory.max",
+            CgroupTelemetryFile::MemorySwapCurrent => c"memory.swap.current",
+            CgroupTelemetryFile::MemorySwapMax => c"memory.swap.max",
+            CgroupTelemetryFile::MemoryStat => c"memory.stat",
+            CgroupTelemetryFile::MemoryEvents => c"memory.events",
+        };
+        let before = self.validated_identity().map_err(Error::Malformed)?;
+        let max_bytes = if matches!(
+            file,
+            CgroupTelemetryFile::MemoryStat | CgroupTelemetryFile::MemoryEvents
+        ) {
+            1_048_576
+        } else {
+            4096
+        };
+        let text = read_at_bounded(&self.dir, name, max_bytes).map_err(Error::Io)?;
+        let after = self.validated_identity().map_err(Error::Malformed)?;
+        if before != after {
+            return Err(Error::Malformed(
+                "workload cgroup identity changed during telemetry read".into(),
+            ));
+        }
+        Ok(text)
     }
 }
 

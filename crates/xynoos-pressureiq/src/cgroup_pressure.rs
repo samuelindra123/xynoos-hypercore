@@ -2,7 +2,8 @@
 //! Membership alone never establishes that a cgroup is exclusive to a workload.
 use crate::{parse_psi, read, workload, Error, Psi};
 use std::{
-    fs,
+    fs::{self, File},
+    io::{self, Read},
     os::unix::fs::MetadataExt,
     path::{Component, Path, PathBuf},
     time::{Duration, Instant},
@@ -13,6 +14,119 @@ pub struct CgroupIdentity {
     pub path: PathBuf,
     pub device: u64,
     pub inode: u64,
+}
+
+/// Files in cgroup v2 that PressureIQ may sample for a configured workload.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CgroupTelemetryFile {
+    CpuPressure,
+    MemoryPressure,
+    IoPressure,
+    MemoryCurrent,
+    MemoryLow,
+    MemoryHigh,
+    MemoryMax,
+    MemorySwapCurrent,
+    MemorySwapMax,
+    MemoryStat,
+    MemoryEvents,
+}
+
+impl CgroupTelemetryFile {
+    pub const fn file_name(self) -> &'static str {
+        match self {
+            Self::CpuPressure => "cpu.pressure",
+            Self::MemoryPressure => "memory.pressure",
+            Self::IoPressure => "io.pressure",
+            Self::MemoryCurrent => "memory.current",
+            Self::MemoryLow => "memory.low",
+            Self::MemoryHigh => "memory.high",
+            Self::MemoryMax => "memory.max",
+            Self::MemorySwapCurrent => "memory.swap.current",
+            Self::MemorySwapMax => "memory.swap.max",
+            Self::MemoryStat => "memory.stat",
+            Self::MemoryEvents => "memory.events",
+        }
+    }
+}
+
+/// Read-only access to one identified target cgroup.
+///
+/// Implementations should read through a pinned cgroup directory and validate that the
+/// configured path still identifies the same cgroup before and after each sample.
+pub trait CgroupTelemetrySource {
+    fn cgroup_path(&self) -> &Path;
+    fn cgroup_identity(&self) -> Result<CgroupIdentity, Error>;
+    fn read_cgroup_file(&self, file: CgroupTelemetryFile) -> Result<String, Error>;
+}
+
+/// Path-based source for read-only diagnostics and fixtures. Production mutation paths should
+/// use a backend-backed source whose reads are anchored to a retained directory descriptor.
+pub struct PathCgroupTelemetrySource {
+    path: PathBuf,
+}
+
+impl PathCgroupTelemetrySource {
+    pub fn new(path: impl Into<PathBuf>) -> Self {
+        Self { path: path.into() }
+    }
+
+    fn identity(&self) -> Result<CgroupIdentity, Error> {
+        let metadata = fs::symlink_metadata(&self.path).map_err(map_cgroup_io_error)?;
+        if metadata.file_type().is_symlink() || !metadata.is_dir() {
+            return Err(Error::Malformed(
+                "cgroup telemetry target is not a directory".into(),
+            ));
+        }
+        Ok(CgroupIdentity {
+            path: self.path.clone(),
+            device: metadata.dev(),
+            inode: metadata.ino(),
+        })
+    }
+
+    fn read_bounded(&self, file: CgroupTelemetryFile) -> Result<String, Error> {
+        let mut f = File::open(self.path.join(file.file_name())).map_err(map_cgroup_io_error)?;
+        let mut text = String::new();
+        f.by_ref()
+            .take(1_048_577)
+            .read_to_string(&mut text)
+            .map_err(map_cgroup_io_error)?;
+        if text.len() > 1_048_576 {
+            return Err(Error::Bounds);
+        }
+        Ok(text)
+    }
+}
+
+fn map_cgroup_io_error(error: io::Error) -> Error {
+    match error.kind() {
+        io::ErrorKind::NotFound => Error::Unsupported,
+        io::ErrorKind::PermissionDenied => Error::Permission,
+        _ => Error::Io(error.kind().to_string()),
+    }
+}
+
+impl CgroupTelemetrySource for PathCgroupTelemetrySource {
+    fn cgroup_path(&self) -> &Path {
+        &self.path
+    }
+
+    fn cgroup_identity(&self) -> Result<CgroupIdentity, Error> {
+        self.identity()
+    }
+
+    fn read_cgroup_file(&self, file: CgroupTelemetryFile) -> Result<String, Error> {
+        let before = self.identity()?;
+        let text = self.read_bounded(file)?;
+        let after = self.identity()?;
+        if before != after {
+            return Err(Error::Malformed(
+                "cgroup telemetry target changed during read".into(),
+            ));
+        }
+        Ok(text)
+    }
 }
 #[derive(Debug, Clone)]
 pub struct PressureSource {

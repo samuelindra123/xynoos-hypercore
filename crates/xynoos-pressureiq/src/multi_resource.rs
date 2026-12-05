@@ -1,12 +1,16 @@
 //! Read-only multi-resource PressureIQ telemetry (CPU, memory, I/O PSI, meminfo, and authorized cgroup stats).
 //! Unavailable, permission-denied, reset, or malformed sources remain explicit errors and are never fabricated.
 use crate::{
-    intelligence::{diagnose, Diagnosis, Observation},
-    parse_meminfo, parse_psi, parse_vmstat,
+    cgroup_pressure::{
+        CgroupIdentity, CgroupTelemetryFile, CgroupTelemetrySource, PathCgroupTelemetrySource,
+    },
+    intelligence::{diagnose, diagnose_cgroup, Diagnosis, Observation},
+    parse_psi, parse_vmstat,
     system::{cpu_utilization, parse_cpu, Cpu},
     Error, Psi,
 };
 use std::{
+    collections::BTreeMap,
     fs::File,
     io::Read,
     path::{Path, PathBuf},
@@ -33,8 +37,7 @@ fn read_bounded(path: &Path) -> Result<String, Error> {
     Ok(text)
 }
 
-fn read_u64_cgroup_value(path: &Path) -> Result<u64, Error> {
-    let text = read_bounded(path)?;
+fn parse_u64_cgroup_value(text: &str) -> Result<u64, Error> {
     let trimmed = text.trim();
     if trimmed == "max" {
         return Ok(u64::MAX);
@@ -73,9 +76,15 @@ pub struct MultiResourceSnapshot {
     pub io_psi: Result<Psi, Error>,
     pub cpu: Result<Cpu, Error>,
     pub cgroup_path: Option<PathBuf>,
+    pub cgroup_identity: Option<Result<CgroupIdentity, Error>>,
     pub cgroup_memory_current: Result<u64, Error>,
     pub cgroup_memory_low: Result<u64, Error>,
     pub cgroup_memory_high: Result<u64, Error>,
+    pub cgroup_memory_max: Result<u64, Error>,
+    pub cgroup_swap_current: Result<u64, Error>,
+    pub cgroup_swap_max: Result<u64, Error>,
+    pub cgroup_memory_stat: Result<BTreeMap<String, u64>, Error>,
+    pub cgroup_memory_events: Result<BTreeMap<String, u64>, Error>,
 }
 
 /// Collect multi-resource telemetry from a configurable proc root (e.g. `/proc` or test fixture)
@@ -84,16 +93,153 @@ pub fn collect_multi_resource_from(
     proc_root: &Path,
     cgroup_path: Option<&Path>,
 ) -> MultiResourceSnapshot {
-    let start = Instant::now();
-    let memory_snap = crate::collect_from(proc_root);
+    let source = cgroup_path.map(PathCgroupTelemetrySource::new);
+    collect_multi_resource_with_source(
+        proc_root,
+        source.as_ref().map(|s| s as &dyn CgroupTelemetrySource),
+    )
+}
 
-    let cpu_psi = read_psi_resource(proc_root, cgroup_path, "cpu");
-    let memory_psi = read_psi_resource(proc_root, cgroup_path, "memory");
-    let io_psi = read_psi_resource(proc_root, cgroup_path, "io");
+/// Collect telemetry with an optionally pinned target cgroup source. Transactional callers
+/// should pass the same retained `WorkloadCgroup` backend that will perform any authorized write.
+pub fn collect_multi_resource_with_source(
+    proc_root: &Path,
+    cgroup_source: Option<&dyn CgroupTelemetrySource>,
+) -> MultiResourceSnapshot {
+    let start = Instant::now();
+    let source_identity_before = cgroup_source.map(CgroupTelemetrySource::cgroup_identity);
+    let memory_snap = cgroup_source
+        .is_none()
+        .then(|| crate::collect_from(proc_root));
+
+    let read_target_file = |file: CgroupTelemetryFile| {
+        cgroup_source
+            .ok_or(Error::Unsupported)
+            .and_then(|source| source.read_cgroup_file(file))
+    };
+    let read_target_psi =
+        |file: CgroupTelemetryFile| read_target_file(file).and_then(|text| parse_psi(&text));
+    let (cpu_psi, memory_psi, io_psi) = if cgroup_source.is_some() {
+        (
+            read_target_psi(CgroupTelemetryFile::CpuPressure),
+            read_target_psi(CgroupTelemetryFile::MemoryPressure),
+            read_target_psi(CgroupTelemetryFile::IoPressure),
+        )
+    } else {
+        (
+            read_psi_resource(proc_root, None, "cpu"),
+            read_psi_resource(proc_root, None, "memory"),
+            read_psi_resource(proc_root, None, "io"),
+        )
+    };
     let cpu = read_bounded(&proc_root.join("stat")).and_then(|s| parse_cpu(&s));
 
-    let mem = memory_snap.mem.result.as_ref().ok();
+    let mem = memory_snap
+        .as_ref()
+        .and_then(|snapshot| snapshot.mem.result.as_ref().ok());
     let get_mem = |k: &str| mem.and_then(|m| m.bytes.get(k).copied());
+
+    let cgroup_memory_current = cgroup_source
+        .map(|_| {
+            read_target_file(CgroupTelemetryFile::MemoryCurrent)
+                .and_then(|s| parse_u64_cgroup_value(&s))
+        })
+        .unwrap_or(Err(Error::Unsupported));
+    let cgroup_memory_low = cgroup_source
+        .map(|_| {
+            read_target_file(CgroupTelemetryFile::MemoryLow)
+                .and_then(|s| parse_u64_cgroup_value(&s))
+        })
+        .unwrap_or(Err(Error::Unsupported));
+    let cgroup_memory_high = cgroup_source
+        .map(|_| {
+            read_target_file(CgroupTelemetryFile::MemoryHigh)
+                .and_then(|s| parse_u64_cgroup_value(&s))
+        })
+        .unwrap_or(Err(Error::Unsupported));
+    let cgroup_memory_max = cgroup_source
+        .map(|_| {
+            read_target_file(CgroupTelemetryFile::MemoryMax)
+                .and_then(|s| parse_u64_cgroup_value(&s))
+        })
+        .unwrap_or(Err(Error::Unsupported));
+    let cgroup_swap_current = cgroup_source
+        .map(|_| {
+            read_target_file(CgroupTelemetryFile::MemorySwapCurrent)
+                .and_then(|s| parse_u64_cgroup_value(&s))
+        })
+        .unwrap_or(Err(Error::Unsupported));
+    let cgroup_swap_max = cgroup_source
+        .map(|_| {
+            read_target_file(CgroupTelemetryFile::MemorySwapMax)
+                .and_then(|s| parse_u64_cgroup_value(&s))
+        })
+        .unwrap_or(Err(Error::Unsupported));
+    let cgroup_memory_stat = cgroup_source
+        .map(|_| {
+            read_target_file(CgroupTelemetryFile::MemoryStat)
+                .and_then(|s| parse_vmstat(&s).map(|v| v.counters))
+        })
+        .unwrap_or(Err(Error::Unsupported));
+    let cgroup_memory_events = cgroup_source
+        .map(|_| {
+            read_target_file(CgroupTelemetryFile::MemoryEvents)
+                .and_then(|s| parse_cgroup_counters(&s))
+        })
+        .unwrap_or(Err(Error::Unsupported));
+
+    let source_identity_after = cgroup_source.map(CgroupTelemetrySource::cgroup_identity);
+    let cgroup_identity = match (source_identity_before, source_identity_after) {
+        (None, None) => None,
+        (Some(Ok(before)), Some(Ok(after))) if before == after => Some(Ok(after)),
+        (Some(Ok(_)), Some(Ok(_))) => Some(Err(Error::Malformed(
+            "cgroup identity changed during telemetry collection".into(),
+        ))),
+        (Some(Err(error)), _) | (_, Some(Err(error))) => Some(Err(error)),
+        _ => Some(Err(Error::Malformed("cgroup identity unavailable".into()))),
+    };
+
+    let cgroup_memory_max_finite = cgroup_memory_max
+        .as_ref()
+        .ok()
+        .copied()
+        .filter(|max| *max > 0 && *max != u64::MAX);
+    let cgroup_memory_available = cgroup_memory_max_finite
+        .zip(cgroup_memory_current.as_ref().ok().copied())
+        .and_then(|(max, current)| max.checked_sub(current));
+    let cgroup_swap_max_finite = cgroup_swap_max
+        .as_ref()
+        .ok()
+        .copied()
+        .filter(|max| *max != u64::MAX);
+    let cgroup_swap_free = cgroup_swap_max_finite
+        .zip(cgroup_swap_current.as_ref().ok().copied())
+        .and_then(|(max, current)| max.checked_sub(current));
+
+    let (mem_total, mem_available, swap_total, swap_free, vm) = if cgroup_source.is_some() {
+        (
+            cgroup_memory_max_finite,
+            cgroup_memory_available,
+            cgroup_swap_max_finite,
+            cgroup_swap_free,
+            cgroup_memory_stat.as_ref().ok().cloned(),
+        )
+    } else {
+        (
+            get_mem("MemTotal"),
+            get_mem("MemAvailable"),
+            get_mem("SwapTotal"),
+            get_mem("SwapFree"),
+            memory_snap.as_ref().and_then(|snapshot| {
+                snapshot
+                    .vm
+                    .result
+                    .as_ref()
+                    .ok()
+                    .map(|vm| vm.counters.clone())
+            }),
+        )
+    };
 
     let memory_obs = Observation {
         timestamp_ms: SystemTime::now()
@@ -101,10 +247,10 @@ pub fn collect_multi_resource_from(
             .ok()
             .and_then(|d| u64::try_from(d.as_millis()).ok()),
         collection_ms: start.elapsed().as_millis() as u64,
-        mem_total: get_mem("MemTotal"),
-        mem_available: get_mem("MemAvailable"),
-        swap_total: get_mem("SwapTotal"),
-        swap_free: get_mem("SwapFree"),
+        mem_total,
+        mem_available,
+        swap_total,
+        swap_free,
         memory_some_10: memory_psi.as_ref().ok().map(|p| p.some.avg10),
         memory_some_60: memory_psi.as_ref().ok().map(|p| p.some.avg60),
         memory_full_10: memory_psi
@@ -112,32 +258,13 @@ pub fn collect_multi_resource_from(
             .ok()
             .and_then(|p| p.full.as_ref().map(|f| f.avg10)),
         io_some_10: io_psi.as_ref().ok().map(|p| p.some.avg10),
-        // vmstat counters are host-wide. They cannot safely explain a target cgroup's
-        // pressure, so omit them until cgroup-scoped reclaim counters are collected.
-        vm: if cgroup_path.is_some() {
-            None
-        } else {
-            memory_snap.vm.result.ok().map(|v| v.counters)
-        },
+        // With a target, these counters come from that cgroup's memory.stat. Host vmstat
+        // remains available only when no target cgroup was configured. In target mode,
+        // mem_available is the headroom below memory.max, not host MemAvailable.
+        vm,
         disks: None,
         zram: None,
     };
-
-    let (cgroup_memory_current, cgroup_memory_low, cgroup_memory_high) = match cgroup_path {
-        Some(cg) => (
-            read_u64_cgroup_value(&cg.join("memory.current")),
-            read_u64_cgroup_value(&cg.join("memory.low")),
-            read_u64_cgroup_value(&cg.join("memory.high")),
-        ),
-        None => (
-            Err(Error::Unsupported),
-            Err(Error::Unsupported),
-            Err(Error::Unsupported),
-        ),
-    };
-
-    // Touch parse_meminfo / parse_vmstat imports only via collect_from; keep module lean.
-    let _ = (parse_meminfo, parse_vmstat);
 
     MultiResourceSnapshot {
         monotonic: start,
@@ -147,11 +274,47 @@ pub fn collect_multi_resource_from(
         memory_psi,
         io_psi,
         cpu,
-        cgroup_path: cgroup_path.map(Path::to_path_buf),
+        cgroup_path: cgroup_source.map(|source| source.cgroup_path().to_path_buf()),
+        cgroup_identity,
         cgroup_memory_current,
         cgroup_memory_low,
         cgroup_memory_high,
+        cgroup_memory_max,
+        cgroup_swap_current,
+        cgroup_swap_max,
+        cgroup_memory_stat,
+        cgroup_memory_events,
     }
+}
+
+fn parse_cgroup_counters(input: &str) -> Result<BTreeMap<String, u64>, Error> {
+    let mut counters = BTreeMap::new();
+    for line in input.lines() {
+        let mut fields = line.split_whitespace();
+        let Some(key) = fields.next() else { continue };
+        if !matches!(
+            key,
+            "low" | "high" | "max" | "oom" | "oom_kill" | "oom_group_kill"
+        ) {
+            continue;
+        }
+        let raw = fields
+            .next()
+            .ok_or_else(|| Error::Missing(key.to_string()))?;
+        let value = raw
+            .parse::<u64>()
+            .map_err(|_| Error::Malformed(key.to_string()))?;
+        if fields.next().is_some() {
+            return Err(Error::Malformed(key.to_string()));
+        }
+        if counters.insert(key.to_string(), value).is_some() {
+            return Err(Error::Duplicate(key.to_string()));
+        }
+    }
+    if counters.is_empty() {
+        return Err(Error::Missing("memory.events counters".into()));
+    }
+    Ok(counters)
 }
 
 /// Collect multi-resource telemetry from `/proc` and optionally the current process's cgroup.
@@ -163,6 +326,7 @@ pub fn collect_multi_resource(cgroup_path: Option<&Path>) -> MultiResourceSnapsh
 #[derive(Debug, Clone)]
 pub struct MultiResourceDiagnosis {
     pub memory_diagnosis: Diagnosis,
+    pub cgroup_identity: Option<CgroupIdentity>,
     pub cpu_psi_some_10: Option<f64>,
     pub cpu_psi_full_10: Option<f64>,
     pub cpu_utilization_pct: Option<f64>,
@@ -171,6 +335,10 @@ pub struct MultiResourceDiagnosis {
     pub mem_available_bytes: Option<u64>,
     pub mem_total_bytes: Option<u64>,
     pub cgroup_memory_current_bytes: Option<u64>,
+    pub cgroup_swap_current_bytes: Option<u64>,
+    /// `None` when the target swap limit is unavailable or unlimited.
+    pub cgroup_swap_limit_bytes: Option<u64>,
+    pub cgroup_memory_events_delta: Option<BTreeMap<String, u64>>,
     pub cpu_pressure_reliable: bool,
     pub io_pressure_reliable: bool,
     pub memory_pressure_reliable: bool,
@@ -197,19 +365,109 @@ pub fn diagnose_multi_resource(
         .checked_duration_since(curr.monotonic)
         .unwrap_or(Duration::MAX);
 
-    let mut memory_diagnosis = diagnose(&prev.memory_obs, &curr.memory_obs, interval, age);
-    let same_cgroup_scope = prev.cgroup_path == curr.cgroup_path;
+    let target_cgroup = curr.cgroup_path.is_some();
+    let same_identity = match (&prev.cgroup_identity, &curr.cgroup_identity) {
+        (None, None) => true,
+        (Some(Ok(previous)), Some(Ok(current))) => previous == current,
+        _ => false,
+    };
+    let identities_match_paths = match (
+        prev.cgroup_path.as_ref(),
+        prev.cgroup_identity.as_ref(),
+        curr.cgroup_path.as_ref(),
+        curr.cgroup_identity.as_ref(),
+    ) {
+        (None, None, None, None) => true,
+        (Some(previous_path), Some(Ok(previous)), Some(current_path), Some(Ok(current))) => {
+            previous_path == &previous.path
+                && current_path == &current.path
+                && previous_path == current_path
+        }
+        _ => false,
+    };
+    let same_cgroup_scope = same_identity && identities_match_paths;
+    let mut memory_diagnosis = if target_cgroup {
+        diagnose_cgroup(&prev.memory_obs, &curr.memory_obs, interval, age)
+    } else {
+        diagnose(&prev.memory_obs, &curr.memory_obs, interval, age)
+    };
     if !same_cgroup_scope {
         memory_diagnosis.reliable = false;
+        memory_diagnosis.classes.clear();
+        memory_diagnosis
+            .classes
+            .push("incomplete_or_unreliable".into());
+        memory_diagnosis.evidence.clear();
+        for rate in memory_diagnosis.rates_per_second.values_mut() {
+            *rate = None;
+        }
+        memory_diagnosis.disk_bytes_per_second.clear();
         memory_diagnosis
             .limitations
-            .push("cgroup target changed between observations".into());
+            .push("cgroup target path or identity changed between observations".into());
     }
     if curr.cgroup_path.is_some() {
-        memory_diagnosis.reliable = false;
         memory_diagnosis.limitations.push(
-            "target PSI is available, but host-wide memory capacity and cgroup reclaim evidence are not sufficient for a target-scoped adaptive diagnosis".into(),
+            "target memory headroom is memory.max minus memory.current; it is not host MemAvailable"
+                .into(),
         );
+        let swap_io_counters_available = ["pswpin", "pswpout"].iter().all(|key| {
+            memory_diagnosis
+                .rates_per_second
+                .get(*key)
+                .is_some_and(Option::is_some)
+        });
+        if !swap_io_counters_available {
+            memory_diagnosis.limitations.push(
+                "target memory.stat swap I/O counters are unavailable or reset; memory.swap.current records occupancy, not I/O"
+                    .into(),
+            );
+        }
+        if !matches!(curr.cgroup_identity.as_ref(), Some(Ok(_))) {
+            memory_diagnosis.reliable = false;
+            memory_diagnosis
+                .limitations
+                .push("target cgroup identity is unavailable or changed during collection".into());
+        }
+        if !matches!(curr.cgroup_memory_max.as_ref(), Ok(max) if *max > 0 && *max != u64::MAX)
+            || !matches!((curr.cgroup_memory_current.as_ref(), curr.cgroup_memory_max.as_ref()), (Ok(current), Ok(max)) if current <= max)
+        {
+            memory_diagnosis.reliable = false;
+            memory_diagnosis.limitations.push(
+                "target cgroup requires a finite memory.max and a valid memory.current reading"
+                    .into(),
+            );
+        }
+        if curr.cgroup_memory_stat.is_err() {
+            memory_diagnosis.reliable = false;
+            memory_diagnosis
+                .limitations
+                .push("target cgroup memory.stat counters are unavailable or malformed".into());
+        }
+    }
+    let cgroup_memory_events_delta: Option<BTreeMap<String, u64>> = if same_cgroup_scope {
+        match (
+            prev.cgroup_memory_events.as_ref(),
+            curr.cgroup_memory_events.as_ref(),
+        ) {
+            (Ok(previous), Ok(current)) if previous.keys().eq(current.keys()) => previous
+                .iter()
+                .map(|(key, old)| {
+                    current
+                        .get(key)?
+                        .checked_sub(*old)
+                        .map(|delta| (key.clone(), delta))
+                })
+                .collect(),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    if curr.cgroup_path.is_some() && cgroup_memory_events_delta.is_none() {
+        memory_diagnosis
+            .limitations
+            .push("target memory.events delta unavailable or counters reset".into());
     }
     let mut limitations = memory_diagnosis.limitations.clone();
 
@@ -285,6 +543,10 @@ pub fn diagnose_multi_resource(
 
     MultiResourceDiagnosis {
         memory_diagnosis,
+        cgroup_identity: curr
+            .cgroup_identity
+            .as_ref()
+            .and_then(|identity| identity.as_ref().ok().cloned()),
         cpu_psi_some_10,
         cpu_psi_full_10,
         cpu_utilization_pct,
@@ -293,6 +555,14 @@ pub fn diagnose_multi_resource(
         mem_available_bytes,
         mem_total_bytes,
         cgroup_memory_current_bytes: curr.cgroup_memory_current.as_ref().ok().copied(),
+        cgroup_swap_current_bytes: curr.cgroup_swap_current.as_ref().ok().copied(),
+        cgroup_swap_limit_bytes: curr
+            .cgroup_swap_max
+            .as_ref()
+            .ok()
+            .copied()
+            .filter(|limit| *limit != u64::MAX),
+        cgroup_memory_events_delta,
         cpu_pressure_reliable,
         io_pressure_reliable,
         memory_pressure_reliable,
@@ -451,6 +721,19 @@ mod tests {
         fs::write(cgroup.join("memory.current"), "2048\n").unwrap();
         fs::write(cgroup.join("memory.low"), "0\n").unwrap();
         fs::write(cgroup.join("memory.high"), "8192\n").unwrap();
+        fs::write(cgroup.join("memory.max"), "4096\n").unwrap();
+        fs::write(cgroup.join("memory.swap.current"), "0\n").unwrap();
+        fs::write(cgroup.join("memory.swap.max"), "2048\n").unwrap();
+        fs::write(
+            cgroup.join("memory.stat"),
+            "anon 1024\nfile 1024\npgfault 1000\npgmajfault 20\npswpin 100\npswpout 200\npgscan 14\npgsteal 10\npgscan_direct 6\npgsteal_direct 3\npgscan_kswapd 8\npgsteal_kswapd 7\nworkingset_refault_anon 2\n",
+        )
+        .unwrap();
+        fs::write(
+            cgroup.join("memory.events"),
+            "low 0\nhigh 4\nmax 0\noom 0\noom_kill 0\n",
+        )
+        .unwrap();
         fs::write(
             cgroup.join("memory.pressure"),
             "some avg10=2.50 avg60=2.00 avg300=1.00 total=250\nfull avg10=0.25 avg60=0.20 avg300=0.10 total=25\n",
@@ -483,20 +766,90 @@ mod tests {
         assert_eq!(first.memory_obs.memory_some_10, Some(2.5));
         assert_eq!(first.cpu_psi.as_ref().unwrap().some.avg10, 5.5);
         assert_eq!(first.io_psi.as_ref().unwrap().some.avg10, 3.5);
-        assert!(first.memory_obs.vm.is_none());
+        assert_eq!(first.memory_obs.mem_total, Some(4096));
+        assert_eq!(first.memory_obs.mem_available, Some(2048));
+        assert_eq!(first.memory_obs.vm.as_ref().unwrap()["pgscan_direct"], 6);
+        assert_eq!(first.memory_obs.swap_total, Some(2048));
+        assert_eq!(first.memory_obs.swap_free, Some(2048));
 
         std::thread::sleep(Duration::from_millis(120));
+        fs::write(
+            proc_root.join("vmstat"),
+            "pgfault 999999\npgmajfault 999999\npswpin 999999\npswpout 999999\npgscan_direct 999999\npgsteal_direct 999999\npgscan_kswapd 999999\npgsteal_kswapd 999999\n",
+        )
+        .unwrap();
+        fs::write(cgroup.join("memory.swap.current"), "512\n").unwrap();
+        fs::write(
+            cgroup.join("memory.stat"),
+            "anon 1024\nfile 1024\npgfault 2000\npgmajfault 30\npswpin 160\npswpout 300\npgscan 24\npgsteal 20\npgscan_direct 16\npgsteal_direct 13\npgscan_kswapd 18\npgsteal_kswapd 17\nworkingset_refault_anon 5\n",
+        )
+        .unwrap();
+        fs::write(
+            cgroup.join("memory.events"),
+            "low 0\nhigh 9\nmax 1\noom 0\noom_kill 0\n",
+        )
+        .unwrap();
         let second = collect_multi_resource_from(&proc_root, Some(&cgroup));
         let diagnosis =
             diagnose_multi_resource(&first, &second, Instant::now(), Duration::from_secs(5));
-        assert!(!diagnosis.memory_diagnosis.reliable);
-        assert!(!diagnosis.memory_pressure_reliable);
-        assert!(diagnosis.cpu_pressure_reliable);
-        assert!(diagnosis.io_pressure_reliable);
-        assert!(diagnosis
+        assert!(diagnosis.memory_diagnosis.reliable);
+        assert!(diagnosis.memory_pressure_reliable);
+        assert_eq!(diagnosis.memory_diagnosis.available_pct, Some(50.0));
+        assert!(!diagnosis
+            .memory_diagnosis
             .limitations
             .iter()
-            .any(|limitation| limitation.contains("target-scoped adaptive diagnosis")));
+            .any(|limitation| limitation.contains("swap I/O counters")));
+        let interval = diagnosis.memory_diagnosis.interval_seconds.unwrap();
+        assert_eq!(
+            diagnosis.memory_diagnosis.rates_per_second["pswpin"],
+            Some(60.0 / interval)
+        );
+        assert_eq!(
+            diagnosis.memory_diagnosis.rates_per_second["pswpout"],
+            Some(100.0 / interval)
+        );
+        assert_eq!(
+            diagnosis.memory_diagnosis.rates_per_second["pgscan_direct"],
+            Some(10.0 / interval)
+        );
+        assert_eq!(
+            diagnosis.cgroup_memory_events_delta.as_ref().unwrap()["high"],
+            5
+        );
+        assert_eq!(diagnosis.cgroup_swap_current_bytes, Some(512));
+        assert_eq!(diagnosis.cgroup_swap_limit_bytes, Some(2048));
+        assert_eq!(second.cgroup_swap_current.as_ref().unwrap(), &512);
+        assert!(diagnosis.cpu_pressure_reliable);
+        assert!(diagnosis.io_pressure_reliable);
+
+        let mut old_kernel_first = first.clone();
+        let mut old_kernel_second = second.clone();
+        for snapshot in [&mut old_kernel_first, &mut old_kernel_second] {
+            if let Some(counters) = snapshot.memory_obs.vm.as_mut() {
+                counters.remove("pswpin");
+                counters.remove("pswpout");
+            }
+        }
+        let old_kernel_diagnosis = diagnose_multi_resource(
+            &old_kernel_first,
+            &old_kernel_second,
+            Instant::now(),
+            Duration::from_secs(5),
+        );
+        assert_eq!(
+            old_kernel_diagnosis.memory_diagnosis.rates_per_second["pswpin"],
+            None
+        );
+        assert_eq!(
+            old_kernel_diagnosis.memory_diagnosis.rates_per_second["pswpout"],
+            None
+        );
+        assert!(old_kernel_diagnosis
+            .memory_diagnosis
+            .limitations
+            .iter()
+            .any(|limitation| limitation.contains("swap I/O counters")));
 
         let mut changed_target = second.clone();
         changed_target.cgroup_path = Some(cgroup.join("replacement"));
@@ -509,10 +862,40 @@ mod tests {
         assert!(!changed_scope.cpu_pressure_reliable);
         assert!(!changed_scope.io_pressure_reliable);
         assert!(!changed_scope.memory_pressure_reliable);
+        assert_eq!(
+            changed_scope.memory_diagnosis.classes,
+            ["incomplete_or_unreliable"]
+        );
+        assert!(changed_scope
+            .memory_diagnosis
+            .rates_per_second
+            .values()
+            .all(Option::is_none));
+        assert!(changed_scope.cgroup_memory_events_delta.is_none());
+
+        fs::write(cgroup.join("memory.max"), "max\n").unwrap();
+        let unbounded = collect_multi_resource_from(&proc_root, Some(&cgroup));
+        assert_eq!(unbounded.memory_obs.mem_total, None);
+        assert_eq!(unbounded.memory_obs.mem_available, None);
+        let unbounded_diag =
+            diagnose_multi_resource(&second, &unbounded, Instant::now(), Duration::from_secs(5));
+        assert!(!unbounded_diag.memory_diagnosis.reliable);
+        assert!(!unbounded_diag.memory_pressure_reliable);
+
+        let mut replaced = second.clone();
+        replaced.cgroup_identity = Some(Ok(CgroupIdentity {
+            path: cgroup.clone(),
+            device: 1,
+            inode: 2,
+        }));
+        let replaced_diag =
+            diagnose_multi_resource(&first, &replaced, Instant::now(), Duration::from_secs(5));
+        assert!(!replaced_diag.memory_diagnosis.reliable);
+        assert!(!replaced_diag.memory_pressure_reliable);
         assert!(changed_scope
             .limitations
             .iter()
-            .any(|limitation| limitation.contains("cgroup target changed")));
+            .any(|limitation| limitation.contains("cgroup target path or identity changed")));
 
         for kind in ["memory", "cpu", "io"] {
             fs::remove_file(cgroup.join(format!("{kind}.pressure"))).unwrap();

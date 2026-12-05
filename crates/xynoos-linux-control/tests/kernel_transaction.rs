@@ -139,8 +139,7 @@ fn kernel_real_cgroup_conflict_and_restoration() {
 
 #[test]
 #[ignore = "requires an isolated delegated cgroup v2 parent and explicit opt-in"]
-fn kernel_sustained_workload_lease_and_recreation_fail_closed() {
-    use std::io::Write;
+fn kernel_sustained_target_lease_and_recreation_fail_closed() {
     assert_eq!(
         std::env::var("XYNOOS_KERNEL_TEST").as_deref(),
         Ok("1"),
@@ -152,18 +151,39 @@ fn kernel_sustained_workload_lease_and_recreation_fail_closed() {
     let _ = std::fs::remove_dir(&wl_dir);
     std::fs::create_dir(&wl_dir).expect("create workload cgroup");
 
-    // Spawn a bounded child process inside wl_dir
-    let mut child = std::process::Command::new("sleep")
-        .arg("2")
-        .spawn()
-        .expect("spawn sleep child");
-    let mut procs = std::fs::OpenOptions::new()
-        .write(true)
-        .open(wl_dir.join("cgroup.procs"))
-        .expect("open cgroup.procs");
-    writeln!(procs, "{}", child.id()).expect("move child into workload cgroup");
-
     let mut target = WorkloadCgroup::open(&wl_dir, true).expect("open WorkloadCgroup");
+    let backend_identity = target.identity().expect("verify workload identity");
+    let scoped = xynoos_pressureiq::multi_resource::collect_multi_resource_with_source(
+        Path::new("/proc"),
+        Some(&target),
+    );
+    let observed_identity = scoped
+        .cgroup_identity
+        .as_ref()
+        .expect("target identity present")
+        .as_ref()
+        .expect("target identity validated");
+    assert_eq!(&observed_identity.path, &wl_dir);
+    assert_eq!(observed_identity.device, backend_identity.device);
+    assert_eq!(observed_identity.inode, backend_identity.inode);
+    assert_eq!(
+        scoped.cgroup_memory_current.as_ref().unwrap(),
+        &target.read_current_bytes().unwrap()
+    );
+    assert!(scoped.cgroup_memory_stat.is_ok());
+    assert_eq!(
+        scoped.memory_obs.vm.as_ref(),
+        scoped.cgroup_memory_stat.as_ref().ok()
+    );
+    assert_eq!(
+        scoped.memory_obs.mem_total,
+        scoped
+            .cgroup_memory_max
+            .as_ref()
+            .ok()
+            .copied()
+            .filter(|max| *max > 0 && *max != u64::MAX)
+    );
     let sys = xynoos_pressureiq::system::collect_system();
     let orig_low = target.read_low().unwrap();
     let req_low = if orig_low == 4_194_304 {
@@ -185,7 +205,6 @@ fn kernel_sustained_workload_lease_and_recreation_fail_closed() {
     assert_eq!(release_report.outcome, Outcome::Restored);
     assert_eq!(target.read_low().unwrap(), orig_low);
 
-    let _ = child.wait();
     std::fs::remove_dir(&wl_dir).expect("remove empty workload cgroup");
 
     // Verify cgroup disappearance & recreation triggers identity mismatch fail-closed
