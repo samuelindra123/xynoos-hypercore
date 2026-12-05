@@ -1,6 +1,6 @@
 # CLI Reference
 
-**Experimental preview.** Implemented capabilities and test evidence are described separately. Physical N5000 performance gains, complete GPU support and production readiness are **not verified**. Native APT publication is **BLOCKED** on [signing setup](https://github.com/samuelindra123/xynoos-hypercore/issues/36); Wiki publication is tracked in [#37](https://github.com/samuelindra123/xynoos-hypercore/issues/37). These maintained sources do not claim a live Wiki or APT endpoint.
+**Experimental preview.** Physical N5000 performance gains, complete GPU support and production readiness are **not verified**. Signed native APT Preview.3 (`0.1.0~preview.3-1`) is available for Debian 13 amd64; its public signature/hash chain and disposable package-name install were verified. Preview.4 publication remains owner-gated under [#36](https://github.com/samuelindra123/xynoos-hypercore/issues/36). The GitHub Wiki is not initialized; maintained `docs/wiki/` pages are source files, not published pages ([#37](https://github.com/samuelindra123/xynoos-hypercore/issues/37)).
 
 The `xynoos` product binary exposes `help`, `doctor`, `status`, `capabilities`, `diagnose` and `benchmark`. Use `--json`, `--no-color`, NO_COLOR or TERM=dumb where needed. `diagnose` accepts count 1–60 and interval 100–10000 ms with a bounded total duration. `benchmark` measures observer overhead, not application speedups.
 

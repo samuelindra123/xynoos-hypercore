@@ -1,15 +1,20 @@
 # Debian packaging and reproducible builds
 
-This is an upstream developer package, not an official Debian archive package
-or a signed release. See REPORT.md for measured status. The Debian 12 Bookworm
-and Debian 13 Trixie amd64 suites are the package lifecycle targets; physical
+This is an upstream developer preview package, not an official Debian archive
+package. The signed public release is Preview.3 (`0.1.0~preview.3-1`); current
+main contains a Preview.4 source candidate that has not been published. CI
+artifacts are unsigned and are not release files. See the current
+[long-horizon qualification report](../reports/LONG-HORIZON-ADAPTIVE-RUNTIME-AND-PRODUCTION-READINESS-REPORT.md)
+and the historical [packaging report](REPORT.md). Debian 12 Bookworm and Debian
+13 Trixie amd64 lifecycle checks pass in disposable environments; physical
 MX/N5000 acceptance remains separate. Only amd64 is declared. ARM, i386 and
-other architectures are not built or supported.
+other architectures are not qualified.
 
 The current Cargo candidate is `xynoos-cli` version `0.1.0-preview.4`, with two
 binary targets. Only `xynoos` is installed. Debian maps the prerelease to
 `0.1.0~preview.4-1`, which sorts before `0.1.0`. This candidate is not a claim of
-publication; the public repository still needs an owner-approved signed release.
+publication; a new signed publication still requires exact-candidate owner review
+and approval under [Issue #36](https://github.com/samuelindra123/xynoos-hypercore/issues/36).
 The Debian revision is packaging-specific; the upstream version is unchanged.
 Future releases must update Cargo and changelog together. Do not reuse a
 published version for different bytes.

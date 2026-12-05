@@ -1,5 +1,32 @@
 # Distribution ecosystem validation and delivery record
 
+## Current status reconciliation — 2026-12-05
+
+The previous audit below records the state before PR #40 was merged and before the
+first signed Debian package was published. Its open-PR, missing-key, and missing-
+archive statements are historical; use this reconciliation and the
+[current long-horizon qualification report](../reports/LONG-HORIZON-ADAPTIVE-RUNTIME-AND-PRODUCTION-READINESS-REPORT.md)
+for present status.
+
+| Area | Current evidence and classification |
+| --- | --- |
+| Integrated application source | `9e6385db35a7c2065a9921702be8b47526f2b78e` after #151 and #152; post-merge protected checks passed. This documentation reconciliation does not change the application binary. |
+| Signed public APT | **PASS for Preview.3 only.** Primary fingerprint `494518E0726F9C019CFE091ECC02D315D84DD76E`; fresh verification checked `InRelease`, `Release.gpg`, signed indexes and retained package hashes. Public package SHA256: `a309ef6a1cbdae28adf6d6022a98279bf958e39dc77ba3c9f1f08d2c48b0b06f`. |
+| Public-source package install | **PASS for Preview.3** in disposable Debian 13 amd64, workflow run [44278109854](https://github.com/samuelindra123/xynoos-hypercore/actions/runs/44278109854); it installed by APT package name, ran rootless doctor/version checks, and purged the package. |
+| Current source package | Preview.4 (`0.1.0~preview.4-1`) from source `9e6385db35a7c2065a9921702be8b47526f2b78e` reproduced byte-for-byte across two clean roots in [run 47449195045](https://github.com/samuelindra123/xynoos-hypercore/actions/runs/47449195045). The validation artifact SHA256 is `c626b213ca41a68009aeeb269cc1a814c7d2b4562402779fb66c788ecc1fd7b8`; it is unsigned, unattested, unpublished, and not an installation candidate. |
+| Production signing | **Configured; no private values accessed.** The protected `apt-preview` environment and secret names exist; the pinned public fingerprint matches the verified archive. No Preview.4 signing or publication was dispatched. Exact-candidate publication remains owner-gated under #36. |
+| Real public upgrade/downgrade | **BLOCKED** under #41: only one immutable Debian package version is publicly released. Disposable same-payload fixture results are not a public two-version test. |
+| Physical deployment | **NOT RUN** under #42. The safe canonical procedure is [the N5000 physical runbook](N5000-PHYSICAL-QUALIFICATION-RUNBOOK.md). |
+| GitHub Wiki | **BLOCKED** under #37. `has_wiki=true`, but the Wiki Git repository returns `Repository not found`; maintained pages remain source files only. |
+| Stable release | **NOT READY.** Adaptive effectiveness and physical deployment remain unqualified; stable publication is separately gated. |
+
+The current source build installs only `/usr/bin/xynoos` plus documentation. It
+contains no `xynoosd`, service unit, or package maintainer script. Package
+reproducibility and signed APT metadata do not establish adaptive benefit or
+physical acceptance.
+
+## Historical audit — 2026-11-17
+
 Audit date: 2026-11-17. Development base after verified normal prerequisite merges: main `be09510d6bc43861514a74224b1bacb54fbc281d`. Initial main was `c83d06c519b2ecf659b6e804df00bc449812914a`. Original source, branding, signed installer, Ed25519 public trust anchor and v0.1.0-preview.1–3 release history are preserved. The package is **xynoos-hypercore 0.1.0~preview.3-1 amd64**, Cargo upstream 0.1.0-preview.3.
 
 ## Repository and PR decisions
@@ -47,7 +74,7 @@ Owner actions: authorized maintainer merge after current checks; configure the a
 
 ## Outstanding tracked work
 
-[#36](https://github.com/samuelindra123/xynoos-hypercore/issues/36) signing setup/first publication/verified commands; [#37](https://github.com/samuelindra123/xynoos-hypercore/issues/37) Wiki initialization and actual push; [#38](https://github.com/samuelindra123/xynoos-hypercore/issues/38) historical integration; [#41](https://github.com/samuelindra123/xynoos-hypercore/issues/41) two-real-version upgrades/rollback; [#42](https://github.com/samuelindra123/xynoos-hypercore/issues/42) physical MX/N5000 package/APT acceptance; [#43](https://github.com/samuelindra123/xynoos-hypercore/issues/43) maintenance/rotation/retention drills; [#44](https://github.com/samuelindra123/xynoos-hypercore/issues/44) future stable/architecture acceptance. Existing #17–#22 retain safety/telemetry/performance/provenance scope. No duplicated physical-performance claim is opened.
+[#36](https://github.com/samuelindra123/xynoos-hypercore/issues/36) exact-candidate Preview.4 approval/publication; [#37](https://github.com/samuelindra123/xynoos-hypercore/issues/37) Wiki initialization and actual push; [#41](https://github.com/samuelindra123/xynoos-hypercore/issues/41) two-real-version upgrades/rollback; [#42](https://github.com/samuelindra123/xynoos-hypercore/issues/42) physical MX/N5000 package/APT acceptance; [#43](https://github.com/samuelindra123/xynoos-hypercore/issues/43) maintenance/rotation/retention drills; [#44](https://github.com/samuelindra123/xynoos-hypercore/issues/44) future stable/architecture acceptance. Open safety, telemetry, provenance and product follow-ups include #17, #20, #22 and #23. No duplicated physical-performance claim is opened.
 
 The actual clean/pushed Wiki publication attempt at f642efba7dcdab1cb2842253ec1d6cafcbe5803d failed at authenticated clone with exit 128 / Repository not found. No pages were published; #37 has the evidence and owner initialization steps.
 

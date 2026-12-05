@@ -1,4 +1,28 @@
 # XYNOOS HyperCore — Milestone J.2–J.3 Release Readiness Decision Gate
+
+## Current evidence reconciliation — 2026-12-05
+
+This section supersedes the 2026-11-25 performance and signing verdicts below.
+Those older rows remain as historical evidence, not current acceptance. See the
+[long-horizon engineering report](../reports/LONG-HORIZON-ADAPTIVE-RUNTIME-AND-PRODUCTION-READINESS-REPORT.md)
+for raw run links and scope limits.
+
+| Area | Current status | Evidence and limit |
+| --- | --- | --- |
+| Hosted CI and Debian packaging | **PASS** | Required checks passed on `main` `9e6385db35a7c2065a9921702be8b47526f2b78e`; Bookworm/Trixie package lifecycle and two-root Preview.4 reproducibility passed. This does not make the CI artifact a signed release. |
+| Constrained-memory workload evidence | **INCONCLUSIVE** | A hosted Linux cgroup with `memory.max=384 MiB` produced real cgroup PSI, swap-peak, major-fault, and reclaim activity. It was not a 4 GiB guest; configurations A/B were not verified distinct. |
+| Production adaptive effectiveness | **NOT QUALIFIED** | The H lab used a benchmark-only lease in 40 trials; it did not use the production daemon path. No foreground improvement over a valid conventional Linux baseline is established. |
+| Runtime overhead | **PASS, LIMITED** | A 15-minute low-pressure hosted ObserveOnly soak measured about 3.9 MiB RSS, 2.2 MiB PSS, and 0.046% of one logical CPU. No active intervention or pressure-soak claim follows. |
+| Public signed APT | **PASS for Preview.3** | Current public signatures, indexes, package hashes, and disposable Debian 13 APT install were verified. Preview.4 remains unpublished and requires exact-candidate owner approval. |
+| Public package upgrade/downgrade | **BLOCKED** | Only one actual Debian version is public. Issue #41 remains open pending a second immutable release and two-version APT test. |
+| Physical MX/N5000 deployment | **NOT RUN / OWNER_GATED** | Only read-only host discovery and rootless bounded CLI checks ran. No installation, service, stress test, or kernel mutation occurred. Issue #42 remains open. |
+| Milestone R / stable 1.0 | **NOT READY** | Adaptive effectiveness, physical acceptance, and required distribution lifecycle evidence are incomplete. No stable release was published. |
+
+**Current release decision: NO-GO for production adaptive optimization or stable
+1.0.** The product remains an experimental Linux userspace preview with a signed
+Preview.3 Debian channel, an unpublished Preview.4 source candidate, and an
+unqualified adaptive runtime.
+
 ## Comprehensive Multi-Dimensional Readiness Assessment
 
 **Date**: 2026-11-25

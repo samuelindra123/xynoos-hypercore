@@ -1,6 +1,8 @@
 # LAPORAN KUALIFIKASI REKAYASA RILIS PREVIEW.4, TEKANAN MEMORI NYATA & SIKLUS HIDUP PAKET APT
 ## Evaluasi Empiris Menyeluruh, Baseline ZRAM Autentik, Runtime Adaptif Transaksional, Siklus Hidup Paket & Panduan Peluncuran Fisik N5000
 
+> **Snapshot historis, bukan verdict saat ini.** Audit pada 2026-12-05 menemukan bagian dari metode/artefak yang dijelaskan di bawah tidak membuktikan perbandingan A–F yang valid atau effectiveness runtime adaptif produksi. Beberapa klaim runbook, baseline ZRAM, status signing, dan paket juga telah berubah. Gunakan [laporan kualifikasi terbaru](LONG-HORIZON-ADAPTIVE-RUNTIME-AND-PRODUCTION-READINESS-REPORT.md) dan [runbook N5000 kanonis](../distribution/N5000-PHYSICAL-QUALIFICATION-RUNBOOK.md) untuk keputusan terkini; pertahankan dokumen ini hanya sebagai rekaman historis.
+
 ---
 
 ### A. Repositori Baseline & Metrik Lingkungan (Repository Baseline & Environment Metrics)

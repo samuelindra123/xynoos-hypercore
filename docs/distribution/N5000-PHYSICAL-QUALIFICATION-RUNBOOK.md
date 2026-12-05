@@ -1,231 +1,319 @@
-# XYNOOS HyperCore — Physical Acceptance Plan
+# XYNOOS HyperCore — N5000 Physical Deployment and Acceptance Runbook
 
-Target: Intel Pentium Silver N5000 / Intel UHD Graphics 605, Debian-family host.
+Audit date: **2026-12-05**. Target: Intel Pentium Silver N5000 / Intel UHD
+Graphics 605 host running Debian-family Linux.
 
-Status: **OWNER_GATED / NOT RUN.** This plan does not authorize installation, service activation, runtime mutation, stress testing, or reboot. The current CI candidate package path and SHA-256 must be filled from the exact integrated source build before Stage A. The current public Debian package is Preview.3; Preview.4 is not publicly published.
+## Current verdict
 
-## Current implementation gate
+**OWNER_GATED / NOT RUN.** No installation, persistent service, stress test,
+reboot, or physical kernel mutation was performed for this qualification. This
+runbook prepares a staged owner review; it does not authorize its privileged
+stages.
 
-Stages A–I and K–O can be run only under their listed conditions. Stage J is **BLOCKED**: the packaged service runs as root, has no cgroup target, and defaults to a nonmutating mode; `WorkloadCgroup::open` refuses root; guided setup does not issue an exact-target grant; and the CLI has no supported exact-target runtime grant command. Do not improvise an authorization file or try a transactional command to bypass this gate. Track resolution in [issue #141](https://github.com/samuelindra123/xynoos-hypercore/issues/141).
+The signed public Debian APT release is Preview.3 (`0.1.0~preview.3-1`). The
+current Preview.4 source candidate is not published. The Preview.4 CI package
+from source `9e6385db35a7c2065a9921702be8b47526f2b78e` had SHA256
+`c626b213ca41a68009aeeb269cc1a814c7d2b4562402779fb66c788ecc1fd7b8` and
+reproduced across two clean build roots. It is **unsigned, unattested, and not
+eligible for installation**. Do not treat it as the physical candidate.
 
-The benchmark lab is remote-only. On the physical host, use normal daily workloads without adding memory pressure, CPU stress, compiler runs, synthetic browser load, or other benchmark load.
+The package installs `/usr/bin/xynoos` and documentation only. It has no
+`xynoosd` executable, service unit, maintainer scripts, or automatic service
+activation. The CLI accepts `transactional` and `continuous-adaptive` modes,
+but there is no supported exact-target grant-generation command. The production
+daemon path has not demonstrated a sustained, closed-loop adaptive lease under
+real workload contention. **Stage J is BLOCKED / DO NOT RUN.** Do not handcraft
+an authorization contract or substitute direct cgroup writes.
 
-## Shared stop and recovery rules
+## Current read-only host baseline
 
-- Preserve existing administrator-managed ZRAM, swap, sysctl, THP, EarlyOOM, CPU governor, GPU, and storage settings.
-- Stop on an artifact hash/provenance mismatch, unexplained package ownership conflict, service activation, unexpected system-state change, daemon crash, or unknown recovery record.
-- Do not use `swapoff`, force rollback, `purge`, or manual writes to `/sys`, `/proc/sys`, or cgroup control files as recovery.
-- For an unexpected service state, stop the evaluation and use the existing distribution service manager only after the owner approves the specific action. Preserve logs and recovery state for diagnosis.
-- Stages requiring root are individually owner-gated. This program did not execute them.
+Captured on 2026-12-05 without `sudo` or system changes:
 
-## Staged procedure
+| Area | Observed value |
+| --- | --- |
+| OS / kernel / init | Debian GNU/Linux 13.8 Trixie; `6.12.118+deb13-amd64`; systemd |
+| CPU / GPU | Intel Pentium Silver N5000, 4 cores / 4 threads; Intel UHD Graphics 605, `i915` |
+| RAM | 3,926,458,368 bytes total; 2,158,710,784 bytes available at capture |
+| ZRAM | `/dev/zram0`, 3,834,428 KiB active, LZ4 selected, priority 100, 563,576 KiB used |
+| Disk swap | `/swap/swap`, 4,194,300 KiB, priority -2, 1,828 KiB used |
+| VM / THP | `vm.swappiness=100`; `page-cluster=0`; THP `always`; defrag `madvise` |
+| OOM / zswap | EarlyOOM active; systemd-oomd inactive; zswap disabled |
+| CPU / storage | `schedutil` on four CPUs; `mq-deadline` on internal `mmcblk0` |
+| Pressure / storage | Memory PSI avg10 was 0.00; root filesystem had 23 GiB available |
 
-### A. Candidate artifact identity
+These are a timestamped observation, not a permanent host contract. Re-run Stage B
+before an owner-approved operation. Preserve administrator-managed settings.
 
-**Command (no privilege):**
+## Shared safety and stop rules
+
+- Keep at least 8 GiB free before any owner-approved artifact inspection.
+- Use the exact approved package from the signed public APT repository. Never
+  install an unsigned Actions artifact or use `dpkg --force`.
+- Do not use `swapoff`, change ZRAM/zswap/THP/sysctl/governor/frequency/GPU/I/O
+  settings, create cgroups under `/sys/fs/cgroup`, or write to `/sys`, `/proc`,
+  or cgroup control files as a manual workaround.
+- Do not use force rollback, purge unresolved recovery state, or reboot to clear
+  an error. Preserve logs and journals and stop for owner review.
+- Stages marked OWNER_GATED require the owner to approve that exact stage. No
+  approval is implied by this document or by a passing CI job.
+
+## Staged owner procedure
+
+### Stage A: Candidate artifact identity
+
+**Privilege:** none. **Current status: BLOCKED for Preview.4.** A published and
+owner-approved release is required before physical installation.
 
 ```bash
-PKG="/path/to/verified-ci-artifact/xynoos-hypercore_0.1.0~preview.4-1_amd64.deb"
-SOURCE_SHA="<approved-main-source-sha>"
-VERSION="0.1.0~preview.4-1"
-cd "$(dirname "$PKG")"
+set -euo pipefail
+PKG="./xynoos-hypercore_<approved-version>_amd64.deb"
 sha256sum -c SHA256SUMS
+dpkg-deb --field "$PKG" Package Version Architecture
+dpkg-deb --contents "$PKG"
+gh --version
+if ! gh attestation verify --help >/dev/null 2>&1; then
+  echo "STOP: this GitHub CLI does not support attestation verification" >&2
+  exit 2
+fi
 gh attestation verify "$PKG" \
   --repo samuelindra123/xynoos-hypercore \
-  --signer-workflow samuelindra123/xynoos-hypercore/.github/workflows/apt-publish.yml \
-  --source-digest "$SOURCE_SHA"
-dpkg-deb --field "$PKG" Package Version Architecture
-test "$(dpkg-deb --field "$PKG" Version)" = "$VERSION"
-dpkg-deb --contents "$PKG"
+  --signer-workflow samuelindra123/xynoos-hypercore/.github/workflows/apt-publish.yml
 ```
 
-**Expected:** all `SHA256SUMS` entries verify; the package attestation is from the approved repository/workflow/source commit; package/version/architecture match the approved source commit and `0.1.0~preview.4-1`; contents match the reviewed package manifest. Unattested CI artifacts are review material only and are not eligible for Stage F.
+Record the release URL, workflow run, exact source commit, package version,
+package SHA256, attestation result, and independently pinned APT fingerprint
+`494518E0726F9C019CFE091ECC02D315D84DD76E`. The installed GitHub CLI on the
+developer host during this audit was 2.46.0 and does not provide `gh attestation
+verify`; that host must stop here until the owner supplies an approved verifier.
+Do not install or update tools as part of this plan. The current Preview.4
+validation artifact has no release attestation and fails this stage.
 
-**Stop/recovery:** any mismatch means do not extract or install. Keep the file and logs unchanged, and report the manifest, source SHA, package SHA, and CI run.
+**Expected state change:** none. **Stop/recovery:** any missing asset, unsupported
+verification command, mismatch, or invalid attestation blocks installation. Keep
+the bytes and output; do not rename or repair the artifact to make it pass.
 
-### B. Current host baseline
+### Stage B: Current host baseline
 
-**Command (no privilege):**
+**Privilege:** none. Capture a fresh baseline immediately before any approved
+installation.
 
 ```bash
 date -Is
 cat /etc/os-release
 uname -a
 lscpu
+lspci -nnk
 free -b
 cat /proc/swaps
-zramctl --output-all 2>/dev/null || true
+cat /sys/block/zram0/comp_algorithm 2>/dev/null || true
 cat /proc/sys/vm/swappiness /proc/sys/vm/page-cluster
 cat /sys/kernel/mm/transparent_hugepage/enabled 2>/dev/null || true
 cat /sys/kernel/mm/transparent_hugepage/defrag 2>/dev/null || true
+cat /sys/module/zswap/parameters/enabled 2>/dev/null || true
 for f in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do printf '%s: ' "$f"; cat "$f"; done
-for f in /sys/block/*/queue/scheduler; do printf '%s: ' "$f"; cat "$f"; done
-systemctl is-active earlyoom 2>/dev/null || service earlyoom status 2>/dev/null || true
+for f in /sys/block/mmcblk0/queue/scheduler; do printf '%s: ' "$f"; cat "$f"; done
+systemctl is-active earlyoom 2>/dev/null || true
+systemctl is-active systemd-oomd 2>/dev/null || true
+cat /proc/pressure/memory 2>/dev/null || true
 df -h /
 ```
 
-**Expected:** a timestamped read-only snapshot of OS, kernel, CPU/GPU driver, memory, swap/ZRAM, tuning, service manager, and storage. Keep at least 8 GiB free.
+**Expected:** timestamped host identity and tuning snapshot; at least 8 GiB free.
+**Expected state change:** none. **Stop/recovery:** if identity, disk headroom, or
+administrator settings differ from the reviewed plan, stop and update the record;
+do not tune the host to match this snapshot.
 
-**Stop/recovery:** if the host identity or available storage is unsuitable, stop. No host state should change.
+### Stage C: Rootless extraction and binary inspection
 
-### C. Rootless extraction and binary check
-
-**Command (no privilege):**
+**Privilege:** none. Run only after Stage A approves a release artifact. Keep the
+same shell session for Stages C–M so `$WORK`, `$BIN`, and `$PKG` remain bound to
+the artifact and temporary directory inspected in these steps.
 
 ```bash
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/xynoos-acceptance.XXXXXX")"
 mkdir -m 0700 "$WORK/root" "$WORK/state"
 dpkg-deb --extract "$PKG" "$WORK/root"
-"$WORK/root/usr/bin/xynoos" --version
+BIN="$WORK/root/usr/bin/xynoos"
+"$BIN" --version --json
+dpkg-deb --contents "$PKG"
 ```
 
-**Expected:** extraction succeeds under the user-owned temporary directory and the version matches Stage A. No installed files, services, or kernel settings change.
+**Expected:** extracted version matches Stage A. The current package layout has
+`/usr/bin/xynoos` and documentation only; no daemon binary, service unit, or
+package hooks. Nothing is installed. **Expected state change:** files are created
+only under the user-owned temporary directory. **Stop/recovery:** stop on any
+unexpected package path or version mismatch; preserve output before removing
+only this owner-created directory.
 
-**Stop/recovery:** if paths or version differ from the manifest, stop and preserve the extracted tree for review; otherwise remove only this owner-created temporary directory after evidence is saved.
+### Stage D: Rootless diagnosis and setup plan
 
-### D. Read-only diagnosis and setup plan
-
-**Command (no privilege):**
+**Privilege:** none. Use the temporary state directory from Stage C.
 
 ```bash
-BIN="$WORK/root/usr/bin/xynoos"
 "$BIN" doctor --json --state-dir "$WORK/state"
+"$BIN" tuning audit --json --state-dir "$WORK/state"
 "$BIN" setup --plan --json --state-dir "$WORK/state"
 "$BIN" runtime status --json --state-dir "$WORK/state"
 ```
 
-**Expected:** valid diagnostics and a plan that distinguishes preserved administrator settings from proposed actions. Runtime status reports no exact target binding and no authorized kernel mutation unless an independently reviewed grant flow has since been implemented.
+**Expected:** read-only diagnostics and a plan that preserves existing tuning.
+Runtime status should report no exact target binding and revoked/no authorization.
+**Expected state change:** only owner-created files under `$WORK`. **Stop/recovery:**
+stop if the plan proposes a THP or ZRAM change without workload evidence, claims
+authorization without an exact target grant, or writes outside `$WORK`.
 
-**Stop/recovery:** any write, unbounded command, unexplained error, or claim that a target is authorized without an exact grant means stop. These commands should leave only the user-created `$WORK` directory.
+### Stage E: Plan review
 
-### E. Plan review
+**Privilege:** none. Compare Stage D output with Stage B. No apply command is run.
 
-**Action/command (no privilege):** review Stage D JSON beside Stage B. No apply command is run.
+**Expected:** every proposal has a clear reason and avoids overwriting
+administrator-owned configuration. **Stop/recovery:** defer any conflicting or
+unclear action; do not proceed to installation on the assumption that a healthy
+host must be changed.
 
-**Expected:** every preservation decision is understandable; no existing beneficial tuning is replaced without evidence and separate authorization.
+### Stage F: Signed APT installation
 
-**Stop/recovery:** if a proposed action conflicts with current administrator configuration or is unclear, mark it deferred and stop before Stage F.
-
-### F. Package installation
-
-**Command (OWNER_GATED; root required):**
+**Privilege:** OWNER_GATED; requires a separate owner decision and a public,
+signature-verified version selected in Stage A. Preview.4 is not currently
+available. Do not install the unsigned Preview.4 CI artifact.
 
 ```bash
-sudo apt install "$PKG"
+sudo apt update
+apt-cache policy xynoos-hypercore
+APPROVED_VERSION='<exact-version-from-Stage-A>'
+sudo apt install "xynoos-hypercore=${APPROVED_VERSION}"
 ```
 
-Run interactively so APT's proposed package and file changes can be reviewed. Do not add `-y`.
+Run interactively; do not add `-y`. **Expected:** APT selects the exact approved
+version from the verified source and dpkg owns the package files. The current
+package has no service activation or global tuning side effects. **Stop/recovery:**
+cancel if APT proposes another version, unexpected packages/removals, or a
+foreign-file conflict. Do not force-overwrite; use only the normal package
+manager after separate approval for a rollback.
 
-**Expected:** the exact approved package is installed through dpkg/APT authority. Package scripts do not activate a service or modify global kernel, swap, ZRAM, CPU, GPU, THP, or storage settings.
+### Stage G: Installation side-effect readback
 
-**Stop/recovery:** cancel before confirming if APT proposes an unexpected package/removal or if any foreign-file ownership conflict appears. Do not force-overwrite. Record output; use the distribution package manager for any separately approved rollback.
-
-### G. Installation side-effect readback
-
-**Command (no privilege for readback):**
+**Privilege:** none for these checks. Compare against Stage B.
 
 ```bash
 dpkg-query -W -f='${Package} ${Version} ${Architecture}\n' xynoos-hypercore
-command -v xynoos
-systemctl is-active xynoos-hypercore 2>/dev/null || service xynoos-hypercore status 2>/dev/null || true
-systemctl is-enabled xynoos-hypercore 2>/dev/null || true
+dpkg-query -S /usr/bin/xynoos
+dpkg-query -L xynoos-hypercore
 ```
 
-Repeat the Stage B state snapshot and compare it with the captured baseline.
+**Expected:** exact approved package version and ownership. There must be no
+systemd/SysV service unit, sysctl file, or package hook. **Expected state change:**
+package files only. **Stop/recovery:** any unit, automatic service activation,
+kernel/tuning change, or unowned file blocks further stages. Preserve readback and
+request owner review before package-manager rollback.
 
-**Expected:** package metadata matches Stage A; installed paths are owned by the package; the service is inactive and disabled; administrator-managed tuning is unchanged.
+### Stage H: Bounded ObserveOnly runtime
 
-**Stop/recovery:** any service start/enable or system-state drift blocks further stages. Preserve the diff and obtain owner direction before a package-manager rollback.
-
-### H. ObserveOnly runtime
-
-**Command (no privilege; bounded):**
+**Privilege:** none. Use the extracted `BIN` or the package-owned `/usr/bin/xynoos`.
 
 ```bash
-xynoos daemon --mode observe-only --interval-ms 1000 --max-cycles 5 --no-pid-file --json
+"$BIN" daemon --mode observe-only --interval-ms 1000 --max-cycles 5 --no-pid-file --json
 ```
 
-**Expected:** five bounded telemetry cycles, no kernel writes, no persistent service, no global state change.
+**Expected:** at most five foreground telemetry cycles; no persistent service,
+authorization, kernel write, or global state change. `last_recommendation` is not
+an applied intervention. **Stop/recovery:** stop on a write attempt, crash,
+unbounded run, unexplained file outside `$WORK`, or host instability. Save output
+and terminate only the foreground process.
 
-**Stop/recovery:** stop on mutation attempt, crash, unexplained file creation outside the temporary state directory, or host instability. Save output and terminate only the foreground process.
+### Stage I: Bounded Advisory runtime
 
-### I. Advisory runtime
-
-**Command (no privilege; bounded):**
+**Privilege:** none.
 
 ```bash
-xynoos daemon --mode advisory --interval-ms 1000 --max-cycles 5 --no-pid-file --json
+"$BIN" daemon --mode advisory --interval-ms 1000 --max-cycles 5 --no-pid-file --json
 ```
 
-**Expected:** bounded recommendations with explicit telemetry limitations; no kernel writes or service changes.
+**Expected:** bounded recommendations and telemetry limitations; no kernel writes
+or persistent service. **Stop/recovery:** same as Stage H. A recommendation does
+not prove that a kernel change was authorized, applied, effective, or restored.
 
-**Stop/recovery:** same as Stage H. Advisory recommendations are not evidence that an intervention was applied or effective.
+### Stage J: Authorized adaptive runtime
 
-### J. Authorized adaptive runtime
+**Status: BLOCKED / DO NOT RUN.** The CLI has no supported exact-target grant
+creation command, no packaged service/delegation path, and no qualified production
+closed-loop adaptive intervention. Do not run `transactional` or
+`continuous-adaptive`, create an authorization JSON file by hand, or write cgroup
+controls directly. Reopen this stage only after Issue #141 records a reviewed
+delegation design, exact-target authorization flow, real production-daemon
+mutation/readback/restoration evidence, and safe closed-loop workload evaluation.
 
-**Status: BLOCKED / DO NOT RUN.** There is currently no supported exact-target grant command or packaged-service delegation path. Do not run a handcrafted authorization contract, `transactional` mode, or direct cgroup writes. Revisit only after #141 records the reviewed delegation design, exact target flow, isolated CI mutation/readback/restoration evidence, and updated CLI instructions.
+### Stage K: Normal workload observation
 
-### K. Normal workload observation
-
-**Command (no privilege):**
+**Privilege:** none. Use ordinary daily workloads only; do not add a benchmark,
+compiler run, stress task, or synthetic browser load.
 
 ```bash
-xynoos runtime status --json
+"$BIN" runtime status --json --state-dir "$WORK/state"
 ```
 
-Use the host only for its ordinary daily workload. Do not add benchmark or stress tasks. Record workload description, time window, resource state, and any application failure.
+**Expected:** passive status only. **Expected state change:** none. **Stop/recovery:**
+stop on system-state change, application failure, or unexplained daemon state;
+preserve the output. This stage cannot establish a performance benefit.
 
-**Expected:** passive observation only. No universal performance claim follows from this stage.
+### Stage L: Runtime authorization revocation
 
-**Stop/recovery:** stop the observation if it changes system state, affects normal work, or reports an unexplained failure; preserve logs.
+**Current status: NOT APPLICABLE.** Stage J is blocked and this plan created no
+grant. Do not run `sudo xynoos runtime disable` merely to create an empty record.
 
-### L. Runtime authorization revocation
-
-**Command (OWNER_GATED; may require root for installed state):**
+**Command if a future, separately approved grant exists:**
 
 ```bash
-sudo xynoos runtime disable
+"$BIN" runtime disable --json --state-dir "$WORK/state"
 ```
 
-**Expected:** authorization is persisted as revoked and the daemon declines new interventions. If no runtime grant exists, this records disabled state; it does not prove rollback.
+Run as the same owner that created the grant; do not elevate unless a reviewed
+implementation explicitly requires it. **Expected:** authorization is persisted
+as revoked and new interventions are refused. If a durable intervention record
+exists, proceed only to Stage M; do not delete it. **Stop/recovery:** any persistence
+error or active intervention blocks further work.
 
-**Stop/recovery:** if persistence fails or a durable intervention record is reported, do not delete it or force restoration. Proceed only to the safe recovery assessment in Stage M and retain all evidence.
+### Stage M: Daemon stop and recovery assessment
 
-### M. Service stop and safe recovery
+**Current status: NOT APPLICABLE.** No service unit is packaged and this plan did
+not start a persistent daemon. A bounded foreground run ends by itself; use
+Ctrl-C only if that foreground command does not stop as expected.
 
-**Command (OWNER_GATED; choose the detected init system):**
+**Command only if a supported recovery journal is reported and the exact target
+has been independently verified:**
 
 ```bash
-sudo systemctl stop xynoos-hypercore
-# or, on SysVinit:
-sudo service xynoos-hypercore stop
-sudo xynoos runtime recover
+"$BIN" runtime recover --json --state-dir "$WORK/state"
 ```
 
-Run recovery only when a durable record exists and the installed version supports the recorded schema. Recovery must verify target identity and current values before restoring.
+**Expected:** recovery reports a verified restored/already-restored/no-journal
+state. **Stop/recovery:** on identity mismatch, conflict, missing target, or any
+non-success result, preserve the journal and logs. Do not force rollback, delete
+the record, or assume multi-file/kernel operations were atomic.
 
-**Expected:** service is stopped. Recovery reports `Restored`, `AlreadyRestored`, or `NoJournal` only when supported by readback; unresolved/conflicting records remain preserved.
+### Stage N: Final baseline comparison
 
-**Stop/recovery:** on conflict, stale target, missing cgroup, or any non-success recovery outcome, stop. Do not force rollback or remove the ledger; escalate with the complete report.
+**Privilege:** none. Repeat every Stage B command and compare with its captured
+output.
 
-### N. Final baseline comparison
+**Expected:** no unexplained changes to ZRAM, swap, sysctl, THP, EarlyOOM, CPU,
+GPU, storage, package ownership, or service state. **Stop/recovery:** record all
+differences; do not automatically “correct” them. Obtain owner review before any
+change.
 
-**Command (no privilege):** repeat every command from Stage B and compare the result with its original output.
+### Stage O: Optional reboot-persistence check
 
-**Expected:** no unexplained changes to ZRAM, swap, sysctl, THP, EarlyOOM, CPU governor, GPU, storage scheduler, ownership, or service state.
-
-**Stop/recovery:** record every difference. Do not automatically “correct” it; preserve evidence and obtain owner review.
-
-### O. Optional reboot-persistence check
-
-**Status: OWNER_GATED; not part of this program.** Only after Stages A–N pass and the owner separately approves a maintenance window may the owner reboot:
-
-```bash
-sudo reboot
-```
-
-After reboot, repeat Stages B, G, and N before starting any service. Stop if package/service state or administrator tuning differs unexpectedly. Do not use reboot to clear unresolved recovery state.
+**Status: OWNER_GATED; not part of this qualification.** Do not reboot to recover
+from a failed stage. A separately approved maintenance window is required after
+all preceding applicable stages pass. No reboot command is authorized here.
+After an owner-approved reboot, repeat Stages B, G, and N before considering any
+runtime operation.
 
 ## Evidence record
 
-Record the exact main commit, PR and CI run, package filename/version/SHA-256, archive signature status, host baseline timestamp, stage-by-stage output paths, operator, stop events, and final verdict (`PASS`, `FAIL`, `BLOCKED`, `OWNER_GATED`, `NOT RUN`, or `INCONCLUSIVE`). This plan itself is not physical acceptance evidence.
+Record the exact source commit, PR and current-head CI run, release URL, package
+version and SHA256, APT fingerprint/signature result, host baseline timestamp,
+stage outputs, operator, owner approvals, state changes, stop events, and final
+classification (`PASS`, `FAIL`, `BLOCKED`, `OWNER_GATED`, `NOT RUN`, or
+`INCONCLUSIVE`). This plan and the rootless CI checks are not physical acceptance
+evidence. The physical acceptance issue remains [#42](https://github.com/samuelindra123/xynoos-hypercore/issues/42).
